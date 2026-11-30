@@ -12,6 +12,16 @@ object AppState {
         PROXY
     }
 
+    /**
+     * Where the Aether relay stands while the upstream setting has it picked:
+     * off, started and hunting for a gateway, or serving its local SOCKS port.
+     */
+    enum class RelayState {
+        OFF,
+        STARTING,
+        CONNECTED
+    }
+
     data class State(
         val mode: Mode = Mode.VPN,
         val coreId: String = "firefox",
@@ -50,7 +60,15 @@ object AppState {
         /** Where that address lives, as the echo service names it. */
         val exitPlace: String = "",
         /** A newer release than the installed one, null until a check finds it. */
-        val update: GithubUpdates.Release? = null
+        val update: GithubUpdates.Release? = null,
+        /** Where the Aether upstream relay stands; off unless the setting has it picked. */
+        val relay: RelayState = RelayState.OFF,
+        /**
+         * The dial-assist path picked in Settings. The pickers read it from here
+         * rather than from [Prefs] so a core the path turns into a helper
+         * disappears from them, and comes back when the path is turned off.
+         */
+        val dialer: DialerMode = DialerMode.NONE
     )
 
     private val listeners = CopyOnWriteArrayList<(State) -> Unit>()
@@ -141,6 +159,12 @@ object StatusText {
     /** The core reported ready but no byte ever reached the internet. */
     const val NO_TRAFFIC = 2107
 
+    /**
+     * The kill switch is holding: the tunnel is down, the interface is up, and
+     * every packet is dropped inside it instead of reaching the network.
+     */
+    const val BLOCKING = 2108
+
     fun isConnected(code: Int): Boolean = code == 1004 || code == 1017
 
     fun describe(code: Int, detail: String): String = when {
@@ -157,6 +181,8 @@ object StatusText {
         code == START_FAILED -> Texts.startFailed(detail)
         code == NO_TRAFFIC ->
             if (detail.isBlank()) Texts.noTraffic else Texts.noTrafficDetail(detail)
+        code == BLOCKING ->
+            if (detail.isBlank()) Texts.killSwitchBlocking else Texts.killSwitchBlockingDetail(detail)
         code >= 2000 -> Texts.error(detail.ifBlank { Texts.status(code) })
         // An engine's own English sentence shown inside Persian text.
         detail.isNotBlank() -> Texts.ui(detail)

@@ -11,8 +11,8 @@ android {
         applicationId = "com.ffvpn.client"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.5.0"
+        versionCode = 9
+        versionName = "1.7.0"
     }
 
     // A fixed key kept in the repo. Every build, local or CI, signs with the
@@ -84,6 +84,7 @@ android {
                 "**/libgojni.so",
                 "**/libopenrung.so",
                 "**/libopera.so",
+                "**/libnulldpi.so",
                 "**/libsstp.so",
                 "**/libsunlion.so",
                 "**/libsunlionbridge.so",

@@ -3,6 +3,7 @@ package com.ffvpn.client.service
 import android.app.NotificationManager
 import android.content.Context
 import com.ffvpn.client.core.AppState
+import com.ffvpn.client.core.AetherRunner
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.system.exitProcess
 
@@ -21,6 +22,10 @@ object AppExit {
     fun close(context: Context, reason: String) {
         if (!closing.compareAndSet(false, true)) return
         AppState.log("exit: $reason")
+        // The relay that stays warm across sessions must not outlive the
+        // process: every exit passes through here, and the teardown that
+        // skipped it did so only because the setting kept it picked.
+        runCatching { AetherRunner.stop() }
         runCatching {
             context.getSystemService(NotificationManager::class.java).cancelAll()
         }

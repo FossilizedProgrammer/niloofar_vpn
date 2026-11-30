@@ -19,6 +19,9 @@ class PsiphonCore : VpnCore {
     override val id = "psiphon"
     override val proxyAddress get() = Prefs.socksAddress
 
+    /** The engine takes an upstream proxy in its config, so nulldpi applies. */
+    override val supportsNullDpi = true
+
     @Volatile
     private var context: Context? = null
 
@@ -272,6 +275,14 @@ class PsiphonCore : VpnCore {
         put("ConnectionWorkerPoolSize", 4)
         put("TunnelPoolSize", 1)
         put("EmitDiagnosticNotices", true)
+        // With the setting on, every server dial is made through the NullDPI
+        // core's local proxy, so the handshakes a filter sees are the reshaped
+        // ones. The key is the JSON tag this bundled engine binary answers to;
+        // a field the engine does not know is ignored, and the dial is plain.
+        NullDpiRunner.proxyAddress?.let { through ->
+            put("UpstreamProxyURL", "socks5://$through")
+            AppState.log("engine $id dialing through the dial-assist proxy at $through")
+        }
         // The same shape the reference client uses, which is what connects in
         // seconds on these links: one tunnel, no whole-device flag, and a real
         // establishment window instead of an open-ended one.

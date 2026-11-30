@@ -16,6 +16,9 @@ class FirefoxCore : VpnCore {
     override val id = "firefox"
     override val proxyAddress get() = Prefs.socksAddress
 
+    /** The engine takes --dial-proxy, so its edge handshake can be reshaped. */
+    override val supportsNullDpi = true
+
     /**
      * The engine answers DNS from the bridge's mapped cache at 9.9.9.9, so that
      * is the only server the system may be told about while this core is up.

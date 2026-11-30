@@ -7,6 +7,8 @@ import com.ffvpn.client.R
 import com.ffvpn.client.core.CaBundle
 import com.ffvpn.client.core.EngineProc
 import com.ffvpn.client.core.Prefs
+import com.ffvpn.client.core.NullDpiRunner
+import com.ffvpn.client.core.NullDpiSpec
 import java.io.File
 
 /**
@@ -98,6 +100,14 @@ class FirefoxEngine(private val context: Context) {
             "--server", candidate.server.address,
             "--socks", "127.0.0.1:$port"
         )
+
+        // With the setting on, the edge is reached through the NullDPI core's
+        // local proxy, so the handshake a filter sees is the reshaped one. The
+        // runner may have decided it cannot run; then this is the plain dial.
+        NullDpiRunner.proxyAddress?.let { through ->
+            args += listOf("--dial-proxy", NullDpiSpec.dialProxyUrl(through))
+            Logs.add("vpn", "edge dialed through the dial-assist proxy at $through")
+        }
 
         val builder = ProcessBuilder(args)
             .directory(workDir)

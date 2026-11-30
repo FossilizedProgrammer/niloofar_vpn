@@ -97,7 +97,7 @@ object ServerChoice {
      * The refresh the picker runs: freshest list, then a reachability test of
      * every entry. Only servers that answered are kept, fastest first. What
      * counts as answered is what the core itself needs: a TLS handshake for
-     * Firefox and SSTP, a TCP connect for Lantern's mixed protocols.
+     * Firefox and SSTP, the engine's own speed test for Lantern.
      */
     fun tested(
         context: Context,
@@ -110,11 +110,9 @@ object ServerChoice {
             "firefox" -> ServerList.probe(ServerList.readCache(Store.cacheFile(context)), stop)
                 .filter { it.health == Health.Alive }
                 .map { firefoxOption(it.server, it.latencyMs) }
-            "lantern" -> LanternServers.probe(
-                LanternServers.readCache(LanternServers.workDir(context)), stop, log
-            )
+            "lantern" -> LanternServers.readCache(LanternServers.workDir(context))
                 .filter { it.latencyMs >= 0 }
-                .map { lanternOption(it.server, it.latencyMs) }
+                .map { lanternOption(it, it.latencyMs) }
             "openrung" -> OpenRungServers.probe(
                 OpenRungServers.readCache(OpenRungServers.workDir(context)), stop, log
             )

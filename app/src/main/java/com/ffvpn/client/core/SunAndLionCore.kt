@@ -22,6 +22,9 @@ class SunAndLionCore : VpnCore {
     override val id = "sunlion"
     override val proxyAddress get() = Prefs.socksAddress
 
+    /** The engine is psiphon-based and takes an upstream proxy in its config. */
+    override val supportsNullDpi = true
+
     @Volatile
     private var context: Context? = null
 
@@ -274,6 +277,13 @@ class SunAndLionCore : VpnCore {
             put("RemoteServerListSignaturePublicKey", SERVER_LIST_PUBLIC_KEY)
             put("LocalSocksProxyPort", Prefs.socksPort)
             put("DataRootDirectory", workDir.absolutePath)
+            // Same shape as the Psiphon core: the engine's own dials ride the
+            // NullDPI core's local proxy when the setting is on, so the
+            // handshakes a filter sees are the reshaped ones.
+            NullDpiRunner.proxyAddress?.let { through ->
+                put("UpstreamProxyURL", NullDpiSpec.dialProxyUrl(through))
+                AppState.log("engine $id dialing through the dial-assist proxy at $through")
+            }
             put("UseIndistinguishableTLS", true)
             put("AggressiveEstablishment", true)
             put("DisableTactics", true)

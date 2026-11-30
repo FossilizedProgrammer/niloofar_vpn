@@ -26,6 +26,13 @@ class TorCore : VpnCore {
     override val id = "tor"
     override val proxyAddress get() = Prefs.socksAddress
 
+    /**
+     * Tor takes Socks5Proxy in its torrc, so nulldpi applies — to the direct
+     * dials only: a pluggable transport dials its bridge itself, and in bridge
+     * mode obfs4 already is the obfuscation, so the setting is skipped there.
+     */
+    override val supportsNullDpi = true
+
     /** Tor resolves the names itself, over the circuit; the bridge answers DNS locally. */
     override val vpnDnsServers: List<String> = listOf(MAPPED_DNS)
 
@@ -310,6 +317,21 @@ class TorCore : VpnCore {
             // itself instead of leaving a circuit up with nobody to own it.
             "__OwningControllerProcess ${android.os.Process.myPid()}"
         )
+        // With a dial-assist path picked, Tor's own dials to the guards go
+        // through the assistant's local proxy, so their handshake is the
+        // reshaped one. Bridge mode is skipped on purpose: a pluggable
+        // transport dials its bridge itself and obfs4 already is the
+        // obfuscation for those.
+        if (Prefs.dialerMode != DialerMode.NONE) {
+            NullDpiRunner.proxyAddress?.let { through ->
+                if (Prefs.torUseBridges) {
+                    AppState.log("engine $id assistant skipped: bridge mode obfuscates its own dial")
+                } else {
+                    lines += "Socks5Proxy $through"
+                    AppState.log("engine $id dialing guards through the assistant at $through")
+                }
+            }
+        }
         if (Prefs.torUseBridges) {
             val bridges = TorBridges.best(appContext, rejectedBridges)
             usedBridges = bridges.map { it.address }

@@ -11,12 +11,15 @@ import android.os.SystemClock
 import com.ffvpn.client.Notifications
 import com.ffvpn.client.Texts
 import com.ffvpn.client.core.AppState
+import com.ffvpn.client.core.AetherRunner
 import com.ffvpn.client.core.CoreRegistry
 import com.ffvpn.client.core.Diagnostics
+import com.ffvpn.client.core.DialerMode
 import com.ffvpn.client.core.EngineHandoff
 import com.ffvpn.client.core.Prefs
 import com.ffvpn.client.core.Reachability
 import com.ffvpn.client.core.RetryLadder
+import com.ffvpn.client.core.NullDpiRunner
 import com.ffvpn.client.core.StatusText
 import com.ffvpn.client.core.VpnCore
 import com.ffvpn.client.vpn.ExitProbe
@@ -166,6 +169,16 @@ class ProxyService : Service() {
                 }
             }
             if (stale(gen)) return@execute
+            // The dial-assist path, when one is picked, is up before the
+            // engine's first dial so every candidate is reached the chosen
+            // way. A core without a dialer just says the setting does not apply.
+            if (Prefs.dialerMode != DialerMode.NONE) {
+                if (selected.supportsNullDpi) {
+                    NullDpiRunner.ensureStarted(applicationContext)
+                } else {
+                    AppState.log("engine ${selected.id} has no dialer, connecting as usual")
+                }
+            }
             val error = try {
                 selected.connect()
             } catch (t: Throwable) {
@@ -200,7 +213,11 @@ class ProxyService : Service() {
             it.copy(busy = true, statusCode = 1002, statusDetail = Texts.verifyingTunnel)
         }
         workers.execute {
-            val reach = Reachability.verify(selected.proxyAddress, coreId = selected.id) {
+            val reach = Reachability.verify(
+                selected.proxyAddress,
+                coreId = selected.id,
+                perRequestMs = selected.trafficProbeTimeoutMs
+            ) {
                 stopping || stale(gen)
             }
             verifying.set(false)
@@ -332,8 +349,19 @@ class ProxyService : Service() {
         val activeSession = session
         session = null
         core = null
+        // The NullDPI core outlives every retry and goes down here, behind the
+        // engine, because the engine's last dial may still be running through it.
+        // The Aether relay, when picked as the dial-assist path, outlives the
+        // session too: it is the setting, not this session, that owns it.
+        val keepAether = Prefs.dialerMode == DialerMode.AETHER
+        if (activeSession == null) workers.execute {
+            NullDpiRunner.stop()
+            if (!keepAether) AetherRunner.stop()
+        }
         activeSession?.stop()?.whenComplete { _, error ->
             if (error != null) AppState.log("proxy stop incomplete: ${error.message}")
+            NullDpiRunner.stop()
+            if (!keepAether) AetherRunner.stop()
         }
         onStopped()
     }
@@ -395,6 +423,13 @@ class ProxyService : Service() {
         session = null
         core = null
         activeSession?.stop()
+        // Off the main thread: a stop can wait for the core's own teardown.
+        // The Aether relay stays warm while the setting keeps it picked; the
+        // app's exit path stops it through AppExit.
+        workers.execute {
+            NullDpiRunner.stop()
+            if (Prefs.dialerMode != DialerMode.AETHER) AetherRunner.stop()
+        }
     }
 
     companion object {

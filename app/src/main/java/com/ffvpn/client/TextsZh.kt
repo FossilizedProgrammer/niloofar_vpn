@@ -26,7 +26,7 @@ private val ZH = mapOf(
         "承载隧道的内核。Firefox 使用你的账户；其他内核无需登录。",
     "Aether" to "Aether",
     "Psiphon" to "Psiphon",
-    "Sun and Lion" to "太阳与狮子",
+    "Lion and Sun" to "狮与太阳",
     "SSTP" to "SSTP",
     "Lantern" to "Lantern",
     "Firefox" to "Firefox",
@@ -60,7 +60,7 @@ private val ZH = mapOf(
     "Not signed in" to "未登录",
     "Enter both the email and the password." to "请输入邮箱和密码。",
     "Config tools" to "配置工具",
-    "Two tools collect the addresses the cores dial: an edge scanner for Sun and Lion, the VPN Gate list for SSTP. Both work from this device." to
+    "Two tools collect the addresses the cores dial: an edge scanner for Lion and Sun, the VPN Gate list for SSTP. Both work from this device." to
         "两个工具为内核收集地址：为太阳与狮子扫描边缘节点，为 SSTP 收集 VPN Gate 列表。两者都在本设备上运行。",
     "Nothing is saved until you tap «Use these». With «Delete the old list» on, what the core used before is removed first; with it off, the new entries are added to it." to
         "在你点击“使用这些”之前，不会保存任何内容。开启“删除旧列表”时，内核之前使用的地址会先被清除；关闭时，新条目会追加到旧列表中。",

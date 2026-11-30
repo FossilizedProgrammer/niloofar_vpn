@@ -44,6 +44,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -55,10 +56,15 @@ import com.ffvpn.client.R
 import com.ffvpn.client.Texts
 import com.ffvpn.client.WebSignInActivity
 import com.ffvpn.client.core.AppState
+import com.ffvpn.client.core.AetherRunner
 import com.ffvpn.client.core.CoreRegistry
+import com.ffvpn.client.core.DialerMode
 import com.ffvpn.client.core.GithubUpdates
+import com.ffvpn.client.core.NullDpiStrategies
+import com.ffvpn.client.core.NullDpiTuner
 import com.ffvpn.client.core.Prefs
 import com.ffvpn.client.core.TorBridges
+import com.ffvpn.client.core.AppState.RelayState
 import com.ffvpn.client.vpn.LogLine
 import com.ffvpn.client.vpn.Logs
 import com.ffvpn.client.vpn.NetInfo
@@ -94,6 +100,15 @@ fun SettingsSheet(
     var autoRetry by remember { mutableStateOf(Prefs.autoRetry) }
     var torBridges by remember { mutableStateOf(Prefs.torUseBridges) }
     var psiphonConduit by remember { mutableStateOf(Prefs.psiphonConduit) }
+    var dialerMode by remember { mutableStateOf(Prefs.dialerMode) }
+    var nullDpiStrategy by remember {
+        mutableStateOf(NullDpiStrategies.effective(Prefs.nullDpiStrategy))
+    }
+    var tuningStrategy by remember { mutableStateOf(false) }
+    var strategyStatus by remember { mutableStateOf("") }
+    var strategyScores by remember { mutableStateOf(emptyList<String>()) }
+    var strategyWorking by remember { mutableStateOf(Prefs.nullDpiWorking) }
+    var killSwitch by remember { mutableStateOf(Prefs.killSwitch) }
     var coreId by remember { mutableStateOf(state.coreId.ifBlank { CoreRegistry.default().id }) }
     var socksPort by remember { mutableStateOf(Prefs.socksPort.toString()) }
     var httpPort by remember { mutableStateOf(Prefs.httpPort.toString()) }
@@ -125,6 +140,24 @@ fun SettingsSheet(
         torStatus = Texts.bridgesSaved(result.accepted, result.rejected)
         bridgeCount = TorBridges.all(context).size
         return result.accepted > 0
+    }
+
+    /**
+     * Applying the assistant also decides what may stay selected: the core the
+     * new path turns into a helper cannot remain the chosen tunnel, so it steps
+     * aside for the first core the path still offers.
+     */
+    fun pickDialer(next: DialerMode) {
+        dialerMode = next
+        Prefs.dialerMode = next
+        AppState.update { it.copy(dialer = next) }
+        if (CoreRegistry.choices(next).none { it.id == coreId }) {
+            CoreRegistry.fallback(next)?.let { choice ->
+                coreId = choice.id
+                Prefs.coreId = choice.id
+                AppState.update { it.copy(coreId = choice.id) }
+            }
+        }
     }
 
     // Validates a token with the engine: it proves the session against the
@@ -220,7 +253,11 @@ fun SettingsSheet(
             }
 
             Section(Texts.core, Texts.coreHint) {
-                CoreRegistry.all().forEach { core ->
+                // A core the picked assistant turns into a helper is not a
+                // choice here either: Aether is the relay then, and NullDPI is
+                // what the other cores dial through.
+                val cores = CoreRegistry.choices(dialerMode)
+                cores.forEach { core ->
                     ChoiceRow(
                         label = Texts.coreName(core.id),
                         selected = coreId == core.id,
@@ -386,6 +423,183 @@ fun SettingsSheet(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+
+            Section(Texts.dialerTitle, Texts.dialerHint) {
+                // Exactly one path: the choices are alternatives, not layers.
+                // The relay paths start and stop with the pick itself, so the
+                // Aether engine is already connecting by the time a core asks
+                // for it, and is gone the moment the setting says so.
+                DialerOption(
+                    label = Texts.dialerOff,
+                    subtitle = Texts.dialerOffDesc,
+                    selected = dialerMode == DialerMode.NONE,
+                    enabled = !running
+                ) {
+                    pickDialer(DialerMode.NONE)
+                    AetherRunner.stop()
+                }
+                DialerOption(
+                    label = Texts.dialerNullDpi,
+                    subtitle = Texts.nullDpiSwitchHint,
+                    selected = dialerMode == DialerMode.NULLDPI,
+                    enabled = !running
+                ) {
+                    pickDialer(DialerMode.NULLDPI)
+                    AetherRunner.stop()
+                }
+                DialerOption(
+                    label = Texts.aetherUpstreamSwitch,
+                    subtitle = Texts.aetherUpstreamSwitchHint,
+                    selected = dialerMode == DialerMode.AETHER,
+                    enabled = !running
+                ) {
+                    pickDialer(DialerMode.AETHER)
+                    // The enrol and the gateway hunt run ahead of any connect,
+                    // so the first core to start does not wait for them.
+                    AetherRunner.warmStart(context)
+                }
+                if (dialerMode == DialerMode.AETHER) {
+                    Text(
+                        text = when (state.relay) {
+                            RelayState.CONNECTED -> Texts.relayConnected
+                            RelayState.STARTING -> Texts.relayStarting
+                            RelayState.OFF -> Texts.relayOff
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = when (state.relay) {
+                            RelayState.CONNECTED -> MaterialTheme.colorScheme.primary
+                            RelayState.STARTING -> MaterialTheme.colorScheme.secondary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+                if (running) {
+                    Text(
+                        text = stringResource(R.string.settings_next_connect),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // The handshake shape belongs to NullDPI alone: it is shown while
+            // that core is the chosen tunnel or the assistant every dial rides.
+            if (coreId == "nulldpi" || dialerMode == DialerMode.NULLDPI) {
+                Section(Texts.nullDpiStrategyTitle, Texts.nullDpiStrategyHint) {
+                    NullDpiStrategies.choices.forEach { choice ->
+                        ChoiceRow(
+                            label = if (choice.id == NullDpiStrategies.DEFAULT) {
+                                Texts.nullDpiStrategyDefault(choice.label)
+                            } else {
+                                choice.label
+                            },
+                            selected = nullDpiStrategy == choice.id,
+                            working = choice.id in strategyWorking,
+                            enabled = !running && !tuningStrategy
+                        ) {
+                            nullDpiStrategy = choice.id
+                            Prefs.nullDpiStrategy = choice.id
+                            strategyStatus = ""
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            tuningStrategy = true
+                            strategyStatus = Texts.nullDpiStrategyTesting
+                            scope.launch {
+                                try {
+                                    val report = withContext(Dispatchers.IO) { NullDpiTuner.run(context) }
+                                    strategyScores = report.tried.take(MAX_SCORE_LINES).map {
+                                        Texts.nullDpiStrategyScore(
+                                            NullDpiStrategies.label(it.strategy),
+                                            it.reached,
+                                            it.total
+                                        )
+                                    }
+                                    // Every shape that opened a test site stays
+                                    // green; the test never picks for the user.
+                                    strategyWorking = report.green.map { it.strategy }.toSet()
+                                    Prefs.nullDpiWorking = strategyWorking
+                                    if (report.green.isNotEmpty()) {
+                                        strategyStatus = Texts.nullDpiStrategyGreen(
+                                            report.green.joinToString {
+                                                NullDpiStrategies.label(it.strategy)
+                                            }
+                                        )
+                                        Logs.add(
+                                            "nulldpi",
+                                            "working strategies: " + report.green.joinToString {
+                                                "${it.strategy} (${it.reached}/${it.total})"
+                                            }
+                                        )
+                                    } else if (report.controlOpened) {
+                                        strategyStatus = Texts.nullDpiStrategyBlockedAddresses(
+                                            NullDpiStrategies.label(report.baseline)
+                                        )
+                                        Logs.add(
+                                            "nulldpi",
+                                            "no strategy opened the test sites; the control site did"
+                                        )
+                                    } else {
+                                        strategyStatus = Texts.nullDpiStrategyNothing(
+                                            NullDpiStrategies.label(report.baseline)
+                                        )
+                                    }
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (t: Throwable) {
+                                    strategyStatus = t.message ?: t.javaClass.simpleName
+                                } finally {
+                                    tuningStrategy = false
+                                }
+                            }
+                        },
+                        enabled = !running && !tuningStrategy,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (tuningStrategy) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.size(8.dp))
+                        }
+                        Text(
+                            if (tuningStrategy) Texts.nullDpiStrategyTesting
+                            else Texts.nullDpiStrategyTest
+                        )
+                    }
+                    if (strategyStatus.isNotBlank()) {
+                        Text(
+                            text = strategyStatus,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                    }
+                    strategyScores.forEach { line ->
+                        Text(
+                            text = line,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (running) {
+                        Text(
+                            text = stringResource(R.string.settings_next_connect),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            Section(Texts.killSwitch, Texts.killSwitchHint) {
+                SwitchRow(
+                    Texts.killSwitchSwitch,
+                    Texts.killSwitchSwitchHint,
+                    killSwitch
+                ) {
+                    killSwitch = it
+                    Prefs.killSwitch = it
                 }
             }
 
@@ -758,10 +972,12 @@ private fun copyLog(context: Context) {
 private fun ChoiceRow(
     label: String,
     selected: Boolean,
+    working: Boolean = false,
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     val accent = MaterialTheme.colorScheme.primary
+    val workingColor = Color(0xFF4CD97B)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -769,19 +985,25 @@ private fun ChoiceRow(
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (selected) {
+            Text(text = "\u2713", color = accent, style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.size(6.dp))
+        }
+        if (working) {
+            Text(text = "\u25CF", color = workingColor, style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.size(6.dp))
+        }
         Text(
             text = label,
             style = MaterialTheme.typography.bodyLarge,
             color = when {
                 !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
                 selected -> accent
+                working -> workingColor
                 else -> MaterialTheme.colorScheme.onSurface
             },
             modifier = Modifier.weight(1f)
         )
-        if (selected) {
-            Text(text = "\u2713", color = accent, style = MaterialTheme.typography.bodyLarge)
-        }
     }
 }
 
@@ -847,6 +1069,25 @@ private fun AccountRow(
     }
 }
 
+/** A selectable dial-assist card; the same look as the mode cards. */
+@Composable
+private fun DialerOption(
+    label: String,
+    subtitle: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    ModeOption(
+        title = label,
+        subtitle = subtitle,
+        selected = selected,
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth(),
+        onClick = onClick
+    )
+}
+
 /** A selectable mode card; the border and wash carry the selection. */
 @Composable
 private fun ModeOption(
@@ -902,3 +1143,6 @@ private fun looksUnconfirmed(problem: String): Boolean =
 /** How long a session that is waiting for confirmation is retried. */
 private const val VERIFY_ATTEMPTS = 40
 private const val VERIFY_RETRY_MS = 4_000L
+
+/** The best-scoring strategies the test leaves on screen. */
+private const val MAX_SCORE_LINES = 5

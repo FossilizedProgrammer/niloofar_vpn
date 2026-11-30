@@ -13,6 +13,22 @@ enum class AppLanguage(val code: String) {
     ZH("zh")
 }
 
+/**
+ * The one dial-assist path the user picked. Exactly one: the paths are
+ * alternatives, not layers — stacking them would multiply latency and failure
+ * surface for little gain.
+ */
+enum class DialerMode {
+    /** Engines dial their own servers as they are. */
+    NONE,
+
+    /** Engines dial through the local NullDPI core, which reshapes handshakes. */
+    NULLDPI,
+
+    /** Engines dial through the Aether engine's local proxy (MASQUE edge). */
+    AETHER
+}
+
 /** Only Persian is laid out right to left; the rest share the LTR layout. */
 val AppLanguage.rtl: Boolean get() = this == AppLanguage.FA
 
@@ -25,16 +41,31 @@ object Prefs {
     private const val KEY_AUTO_RETRY = "auto_retry"
     private const val KEY_TOR_BRIDGES = "tor_bridges"
     private const val KEY_PSIPHON_CONDUIT = "psiphon_conduit"
+    private const val KEY_DIALER = "dialer_mode"
+    private const val KEY_KILL_SWITCH = "kill_switch"
+    private const val KEY_WHATS_NEW_SEEN = "whats_new_seen"
     private const val KEY_TOOLS_REPLACE = "tools_replace"
     private const val KEY_VPNGATE_FILTER = "vpngate_filter"
     private const val KEY_SOCKS_PORT = "socks_port"
     private const val KEY_HTTP_PORT = "http_port"
+    private const val KEY_NULLDPI_STRATEGY = "null_dpi_strategy"
+    private const val KEY_NULLDPI_WORKING = "null_dpi_working"
 
     const val LOOPBACK = "127.0.0.1"
     const val DEFAULT_SOCKS_PORT = 1080
     const val DEFAULT_HTTP_PORT = 8080
     const val MIN_PORT = 1024
     const val MAX_PORT = 65535
+
+    /**
+     * Local ports the NullDPI core may take, tried in order. None of them may
+     * collide with the engine's own SOCKS or HTTP ports, which are user-editable,
+     * so the list is filtered at read time.
+     */
+    val NULLDPI_PORT_CANDIDATES = listOf(10809, 10810, 10811)
+
+    /** Local ports the Aether relay may take; disjoint from the NullDPI ones. */
+    val AETHER_PORT_CANDIDATES = listOf(10812, 10813)
 
     @Volatile
     private var store: SharedPreferences? = null
@@ -123,6 +154,50 @@ object Prefs {
             prefs().edit().putBoolean(KEY_PSIPHON_CONDUIT, value).apply()
         }
 
+    /**
+     * The one dial-assist path, NullDPI by default. The two booleans this
+     * replaces were briefly independent switches; they are read once here so
+     * an install that knew them lands on the path the user last picked.
+     */
+    var dialerMode: DialerMode
+        get() {
+            val stored = prefs().getString(KEY_DIALER, null)
+            if (stored != null) {
+                return runCatching { DialerMode.valueOf(stored) }.getOrDefault(DialerMode.NONE)
+            }
+            // Migration: the relay switch won over the default assist path,
+            // which is what a user who turned it on last asked for.
+            val legacy = if (prefs().getBoolean("aether_upstream", false)) {
+                DialerMode.AETHER
+            } else {
+                DialerMode.NULLDPI
+            }
+            prefs().edit().putString(KEY_DIALER, legacy.name).apply()
+            return legacy
+        }
+        set(value) {
+            prefs().edit().putString(KEY_DIALER, value.name).apply()
+        }
+
+    /** The one-time screen that introduces the NullDPI and Aether relay options. */
+    var whatsNewSeen: Boolean
+        get() = prefs().getBoolean(KEY_WHATS_NEW_SEEN, false)
+        set(value) {
+            prefs().edit().putBoolean(KEY_WHATS_NEW_SEEN, value).apply()
+        }
+
+    /**
+     * Off by default. When it is on, a dropped tunnel never hands the device
+     * back to the bare network: the VPN interface stays up with nothing
+     * bridging it, so packets are dropped inside it until the tunnel is back
+     * or the user stops the connection. It matters in VPN mode only.
+     */
+    var killSwitch: Boolean
+        get() = prefs().getBoolean(KEY_KILL_SWITCH, false)
+        set(value) {
+            prefs().edit().putBoolean(KEY_KILL_SWITCH, value).apply()
+        }
+
     /** Applying a scanned list drops what the core used before, instead of adding to it. */
     var replaceToolLists: Boolean
         get() = prefs().getBoolean(KEY_TOOLS_REPLACE, true)
@@ -148,6 +223,27 @@ object Prefs {
         get() = prefs().getInt(KEY_HTTP_PORT, DEFAULT_HTTP_PORT)
         set(value) {
             prefs().edit().putInt(KEY_HTTP_PORT, value.coerceIn(MIN_PORT, MAX_PORT)).apply()
+        }
+
+    /**
+     * The handshake NullDPI reshapes. Empty means the built-in default,
+     * oob:+sni, which is what both roles of the core use until the user picks
+     * one of the strategies the last test found working.
+     */
+    var nullDpiStrategy: String
+        get() = prefs().getString(KEY_NULLDPI_STRATEGY, "").orEmpty()
+        set(value) {
+            prefs().edit().putString(KEY_NULLDPI_STRATEGY, value).apply()
+        }
+
+    /**
+     * Every strategy the last test found working, so they stay marked after
+     * the sheet is closed. The chosen one lives in [nullDpiStrategy].
+     */
+    var nullDpiWorking: Set<String>
+        get() = prefs().getStringSet(KEY_NULLDPI_WORKING, emptySet()).orEmpty().toSet()
+        set(value) {
+            prefs().edit().putStringSet(KEY_NULLDPI_WORKING, value).apply()
         }
 
     /** The server the user pinned for [coreId]; empty means Auto. */

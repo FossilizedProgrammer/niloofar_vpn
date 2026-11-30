@@ -15,11 +15,14 @@ import android.system.OsConstants
 import com.ffvpn.client.Notifications
 import com.ffvpn.client.Texts
 import com.ffvpn.client.core.AppState
+import com.ffvpn.client.core.AetherRunner
 import com.ffvpn.client.core.CoreRegistry
 import com.ffvpn.client.core.Diagnostics
+import com.ffvpn.client.core.DialerMode
 import com.ffvpn.client.core.EngineHandoff
 import com.ffvpn.client.core.Prefs
 import com.ffvpn.client.core.Reachability
+import com.ffvpn.client.core.NullDpiRunner
 import com.ffvpn.client.core.RetryLadder
 import com.ffvpn.client.core.StatusText
 import com.ffvpn.client.core.VpnCore
@@ -43,6 +46,14 @@ class TunnelVpnService : VpnService() {
     /** Duplicate handed to the core; kept so the service can always release it. */
     @Volatile
     private var tunCore: ParcelFileDescriptor? = null
+    /**
+     * A kill-switch hold: an established interface with nothing bridging it, so
+     * every packet the device sends is dropped inside it. It parks across retry
+     * waits and after a final failure, and is replaced by the next tunnel's
+     * establishment or closed when the user stops the connection.
+     */
+    @Volatile
+    private var holdTun: ParcelFileDescriptor? = null
     @Volatile
     private var stopping = false
     @Volatile
@@ -178,6 +189,16 @@ class TunnelVpnService : VpnService() {
                 }
             }
             if (stale(gen)) return@execute
+            // The dial-assist path, when one is picked, is up before the
+            // engine's first dial so every candidate is reached the chosen
+            // way. A core without a dialer just says the setting does not apply.
+            if (Prefs.dialerMode != DialerMode.NONE) {
+                if (selected.supportsNullDpi) {
+                    NullDpiRunner.ensureStarted(applicationContext)
+                } else {
+                    AppState.log("engine ${selected.id} has no dialer, connecting as usual")
+                }
+            }
             val result = try {
                 selected.connect()
             } catch (t: Throwable) {
@@ -204,42 +225,16 @@ class TunnelVpnService : VpnService() {
                 return@execute
             }
 
-            val builder = Builder()
-                .setSession(Texts.appName)
-                .addAddress("172.19.0.2", 24)
-                .addAddress("fd00::2", 128)
-                .addRoute("0.0.0.0", 0)
-                .addRoute("::", 0)
-                .setMtu(1500)
-                .setBlocking(false)
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                builder.setMetered(false)
-            }
-            runCatching { builder.addDisallowedApplication(packageName) }
-                .onFailure { AppState.log("disallow self failed: ${it.message}") }
-            selected.vpnDnsServers.forEach { dns ->
-                runCatching { builder.addDnsServer(dns) }
-            }
-            val descriptor = try {
-                excludedApps.forEach { app ->
-                    try {
-                        builder.addDisallowedApplication(app)
-                    } catch (_: PackageManager.NameNotFoundException) {
-                        AppState.log("VPN exclusion skipped: $app is no longer installed")
-                    }
-                }
-                AppState.log("VPN split tunneling: ${excludedApps.size} configured exclusion(s)")
-                builder.establish()
-            } catch (t: Throwable) {
-                AppState.log("establish failed: ${t.message}")
-                null
-            }
+            val descriptor = establishDescriptor(selected, excludedApps)
             if (descriptor == null) {
                 if (!stale(gen)) fail(StatusText.TUNNEL_FAILED, "establish failed")
                 return@execute
             }
             tun = descriptor
+            // A kill-switch hold parks its interface across attempts; this new
+            // establishment replaced it at the system level, so let it go.
+            holdTun?.let { runCatching { it.close() } }
+            holdTun = null
             if (stale(gen)) {
                 abandon(descriptor)
                 return@execute
@@ -269,7 +264,11 @@ class TunnelVpnService : VpnService() {
                     AppState.update { it.copy(statusCode = 1002, statusDetail = Texts.verifyingTunnel) }
                 }
             }
-            val reach = Reachability.verify(selected.proxyAddress, coreId = selected.id) {
+            val reach = Reachability.verify(
+                selected.proxyAddress,
+                coreId = selected.id,
+                perRequestMs = selected.trafficProbeTimeoutMs
+            ) {
                 stopping || stale(gen)
             }
             if (stopping || stale(gen)) {
@@ -357,6 +356,72 @@ class TunnelVpnService : VpnService() {
         }
         runCatching { tun?.close() }
         tun = null
+        // A user stop hands the device back to the bare network on purpose, so
+        // the kill-switch hold goes with the tunnel.
+        runCatching { holdTun?.close() }
+        holdTun = null
+    }
+
+    /**
+     * Builds the VPN interface without bridging it. The connect attempt carries
+     * its tunnel over this; the kill-switch hold parks it with nothing behind
+     * it, dropping every packet until a tunnel comes back.
+     */
+    private fun establishDescriptor(
+        selected: VpnCore,
+        excludedApps: Set<String>
+    ): ParcelFileDescriptor? {
+        val builder = Builder()
+            .setSession(Texts.appName)
+            .addAddress("172.19.0.2", 24)
+            .addAddress("fd00::2", 128)
+            .addRoute("0.0.0.0", 0)
+            .addRoute("::", 0)
+            .setMtu(1500)
+            .setBlocking(false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            builder.setMetered(false)
+        }
+        runCatching { builder.addDisallowedApplication(packageName) }
+            .onFailure { AppState.log("disallow self failed: ${it.message}") }
+        selected.vpnDnsServers.forEach { dns ->
+            runCatching { builder.addDnsServer(dns) }
+        }
+        return try {
+            excludedApps.forEach { app ->
+                try {
+                    builder.addDisallowedApplication(app)
+                } catch (_: PackageManager.NameNotFoundException) {
+                    AppState.log("VPN exclusion skipped: $app is no longer installed")
+                }
+            }
+            AppState.log("VPN split tunneling: ${excludedApps.size} configured exclusion(s)")
+            builder.establish()
+        } catch (t: Throwable) {
+            AppState.log("establish failed: ${t.message}")
+            null
+        }
+    }
+
+    /** Moves the live interface into the kill-switch hold, or parks a fresh one. */
+    private fun parkInterfaceAsHold(selected: VpnCore) {
+        val current = tun
+        tun = null
+        val dup = tunCore
+        tunCore = null
+        if (dup != null && isStillTun(dup.fd)) {
+            runCatching { dup.close() }
+        }
+        holdTun = when {
+            current != null && isStillTun(current.fd) -> current
+            else -> {
+                runCatching { current?.close() }
+                establishDescriptor(selected, Prefs.vpnExcludedApps - packageName)
+            }
+        }
+        if (holdTun != null) {
+            AppState.log("kill switch: interface parked, every packet is dropped inside it")
+        }
     }
 
     private fun isStillTun(fd: Int): Boolean =
@@ -371,8 +436,20 @@ class TunnelVpnService : VpnService() {
         // connect timeout, and its stop waits behind that start. The interface is
         // already closed above, so the session is let go now and the engine
         // finishes on its own worker instead of holding the ring on "disconnecting".
+        // The NullDPI core outlives every retry and goes down here, behind the
+        // engine, because the engine's last dial may still be running through it.
+        // The Aether relay, when picked as the dial-assist path, outlives the
+        // session too: it is the setting, not this session, that owns it. A
+        // no-session leftover stop runs off the main thread, like every stop.
+        val keepAether = Prefs.dialerMode == DialerMode.AETHER
+        if (activeSession == null) workers.execute {
+            NullDpiRunner.stop()
+            if (!keepAether) AetherRunner.stop()
+        }
         activeSession?.stop()?.whenComplete { _, error ->
             if (error != null) AppState.log("engine stop incomplete: ${error.message}")
+            NullDpiRunner.stop()
+            if (!keepAether) AetherRunner.stop()
         }
         onStopped()
     }
@@ -434,6 +511,14 @@ class TunnelVpnService : VpnService() {
             retry(code, detail, selected!!)
             return
         }
+        // The ladder is exhausted and the kill switch is armed: the engine is
+        // stopped but the interface parks and drops everything, so a dead
+        // tunnel never turns into an unprotected one. The user reconnects or
+        // stops; the service stays up to own the interface either way.
+        if (Prefs.killSwitch && selected != null && !wantsClosed.get() && !destroyed) {
+            enterBlockingHold(selected, code, detail)
+            return
+        }
         teardown(code, detail, "vpn failed: $detail")
         // Only after the interface is gone do the probes see the real network.
         // They have nothing to say about a core waiting for the user to sign in.
@@ -471,14 +556,92 @@ class TunnelVpnService : VpnService() {
                 exitPlace = ""
             )
         }
-        stopCoreAndReleaseTunnel {
+        if (Prefs.killSwitch) {
+            // The interface parks as a hold while the engine is stopped and
+            // re-dialled: the wait and the dial itself stay leak-free. The next
+            // attempt's establishment replaces the parked interface, and the
+            // handoff gate keeps the dial behind the engine's own teardown.
+            val activeSession = session
+            session = null
+            core = null
+            activeSession?.stop()?.whenComplete { _, error ->
+                if (error != null) AppState.log("engine stop incomplete: ${error.message}")
+            }
+            workers.execute { parkInterfaceAsHold(selected) }
             AppState.update { it.copy(disconnecting = false) }
-            main.postDelayed({
-                if (!stale(gen) && !wantsClosed.get() && !destroyed) {
-                    AppState.log("automatic retry $failures for core ${selected.id}")
-                    startTunnel(selected.id, first = false)
+        } else {
+            stopCoreAndReleaseTunnel {
+                AppState.update { it.copy(disconnecting = false) }
+            }
+        }
+        main.postDelayed({
+            if (!stale(gen) && !wantsClosed.get() && !destroyed) {
+                AppState.log("automatic retry $failures for core ${selected.id}")
+                startTunnel(selected.id, first = false)
+            }
+        }, (AppState.state.retryAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+    }
+
+    /**
+     * The ladder is spent with the kill switch armed: the engine stops, the
+     * interface parks, and the service stays foreground with a blocking
+     * notification until the user reconnects or stops the connection.
+     */
+    private fun enterBlockingHold(selected: VpnCore, code: Int, detail: String) {
+        generation.incrementAndGet()
+        stopping = true
+        connectLatch?.countDown()
+        ExitProbe.cancel()
+        TunnelWatchdog.stop()
+        LanShare.stop()
+        ProxyFront.stop()
+        val activeSession = session
+        session = null
+        core = null
+        activeSession?.stop()?.whenComplete { _, error ->
+            if (error != null) AppState.log("engine stop incomplete: ${error.message}")
+            NullDpiRunner.stop()
+            // The kill-switch hold keeps the app alive with the relay wanted:
+            // only the setting going away stops it here.
+            if (Prefs.dialerMode != DialerMode.AETHER) AetherRunner.stop()
+        }
+        workers.execute {
+            parkInterfaceAsHold(selected)
+            if (holdTun == null) {
+                // The interface could not be parked or re-established — the
+                // permission may have been pulled underneath us. Nothing to
+                // hold with; fall back to the plain teardown.
+                main.post { teardown(code, detail, "vpn failed: $detail") }
+                return@execute
+            }
+            main.post {
+                if (destroyed) return@post
+                getSystemService(NotificationManager::class.java).notify(
+                    Notifications.NOTIFICATION_ID,
+                    Notifications.build(this, Texts.appName, Texts.killSwitchBlocking)
+                )
+                AppState.update {
+                    it.copy(
+                        running = false,
+                        busy = false,
+                        connected = false,
+                        disconnecting = false,
+                        statusCode = StatusText.BLOCKING,
+                        statusDetail = detail,
+                        startedAt = 0L,
+                        connectedAt = 0L,
+                        connectMillis = 0L,
+                        retryAt = 0L,
+                        retryNumber = 0,
+                        diagnosis = "",
+                        exit = "",
+                        latencyMs = 0,
+                        quota = "",
+                        exitIp = "",
+                        exitPlace = ""
+                    )
                 }
-            }, (AppState.state.retryAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+            }
         }
     }
 

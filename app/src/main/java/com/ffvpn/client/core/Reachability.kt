@@ -41,11 +41,31 @@ object Reachability {
         "api.ipify.org" to "ipify"
     )
 
+    /**
+     * The NullDPI core is not a tunnel: it opens only what this phone's own
+     * address can already reach. Asking it for YouTube would fail for the right
+     * reason and report a working core as dead, so the probe is a site that is
+     * reached by address on a filtered link.
+     */
+    private val NULLDPI_TARGETS = listOf(
+        "example.com" to "example.com"
+    )
+
     /** The sites this core is asked for; only Opera's own exit filters any. */
-    private fun targetsFor(coreId: String?): List<Pair<String, String>> =
-        if (coreId == "opera") OPERA_TARGETS else TARGETS
+    private fun targetsFor(coreId: String?): List<Pair<String, String>> = when (coreId) {
+        "opera" -> OPERA_TARGETS
+        "nulldpi" -> NULLDPI_TARGETS
+        else -> TARGETS
+    }
 
     private const val HTTPS_PORT = 443
+
+    /**
+     * How long one request may take. Cores whose proxy answers a CONNECT only
+     * after it has resolved the name itself need longer than this: the NullDPI
+     * core starts every session with an empty DoH cache, and its first CONNECT
+     * can spend more than fifteen seconds on that resolution alone.
+     */
     private const val PER_REQUEST_MS = 6_000
     private const val HOP_CONNECT_MS = 2_000
     private const val BUDGET_MS = 45_000L
@@ -67,6 +87,7 @@ object Reachability {
     fun verify(
         proxy: String,
         coreId: String? = null,
+        perRequestMs: Int = PER_REQUEST_MS,
         cancelled: () -> Boolean = { false }
     ): Outcome {
         val port = proxy.substringAfterLast(':').toIntOrNull()
@@ -83,7 +104,10 @@ object Reachability {
         if (initialSettle > 0) {
             if (!pauseUnlessCancelled(cancelled, initialSettle)) return Outcome(false, "cancelled")
         }
-        val deadline = SystemClock.elapsedRealtime() + BUDGET_MS
+        // The budget follows the per-request timeout: two targets each given a
+        // longer window, the settle pause, and the second round have to fit.
+        val budget = maxOf(BUDGET_MS, perRequestMs * 2L + 10_000L)
+        val deadline = SystemClock.elapsedRealtime() + budget
         val failed = LinkedHashSet<String>()
         for ((name, label) in targets) {
             var round = 0
@@ -91,7 +115,7 @@ object Reachability {
             while (round < ROUNDS && !answered) {
                 if (cancelled()) return Outcome(false, "cancelled")
                 if (SystemClock.elapsedRealtime() >= deadline) break
-                if (probe(host, port, name)) {
+                if (probe(host, port, name, perRequestMs)) {
                     AppState.log("reachability: $label answered through the tunnel")
                     answered = true
                     break
@@ -107,7 +131,7 @@ object Reachability {
             return Outcome(false, "no answer from ${failed.joinToString(", ")}")
         }
         if (!pauseUnlessCancelled(cancelled, SETTLE_MS)) return Outcome(false, "cancelled")
-        val dropped = targets.filter { !probe(host, port, it.first) }.map { it.second }
+        val dropped = targets.filter { !probe(host, port, it.first, perRequestMs) }.map { it.second }
         if (dropped.isEmpty()) {
             return Outcome(true, "${targets.joinToString(" and ") { it.second }} answered")
         }
@@ -119,11 +143,16 @@ object Reachability {
      * HTTPS over that stream. Name-based CONNECT is the whole point: the exit
      * resolves and dials, so the probe sees the same path a browser would.
      */
-    private fun probe(hopHost: String, hopPort: Int, host: String): Boolean = runCatching {
+    private fun probe(
+        hopHost: String,
+        hopPort: Int,
+        host: String,
+        perRequestMs: Int
+    ): Boolean = runCatching {
         val raw = Socket()
         raw.connect(InetSocketAddress(hopHost, hopPort), HOP_CONNECT_MS)
         raw.use { socket ->
-            socket.soTimeout = PER_REQUEST_MS
+            socket.soTimeout = perRequestMs
             val input = socket.getInputStream()
             val output = socket.getOutputStream()
 
@@ -167,7 +196,7 @@ object Reachability {
             val tls = (SSLSocketFactory.getDefault() as SSLSocketFactory)
                 .createSocket(socket, host, HTTPS_PORT, true) as SSLSocket
             tls.use { secure ->
-                secure.soTimeout = PER_REQUEST_MS
+                secure.soTimeout = perRequestMs
                 val params = secure.sslParameters
                 // Asks for SNI (host is passed to createSocket) and rejects a
                 // certificate that does not belong to the name.

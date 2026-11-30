@@ -1,0 +1,111 @@
+diff -urN orig/lantern-core/cmd/lantern-proxy/main.go modd/lantern-core/cmd/lantern-proxy/main.go
+--- orig/lantern-core/cmd/lantern-proxy/main.go	2026-11-28 11:46:48.924962878 -0500
++++ modd/lantern-core/cmd/lantern-proxy/main.go	2026-11-28 11:49:47.088955713 -0500
+@@ -74,6 +74,7 @@
+ 	logLevel := fs.String("log-level", "info", "log level: trace, debug, info, warn or error")
+ 	listServers := fs.Bool("list-servers", false, "list the available servers and exit")
+ 	speedTest := fs.Bool("speed-test", false, "test every server, then list the reachable ones fastest first and exit")
++	jsonOut := fs.Bool("json", false, "print RADIANCE_SERVERS_JSON <array> instead of the table: one line a script can parse; with --speed-test it carries each server's latency too")
+ 	upstream := fs.String("upstream", "", "reach Lantern's servers through a proxy: socks5://[user:pass@]host:port or http(s)://[user:pass@]host:port")
+ 	selectTag := fs.String("select", "", "server to connect to: its full tag or any part that only one server matches, e.g. ams (default: automatic selection)")
+ 	showVersion := fs.Bool("version", false, "print the version and exit")
+@@ -211,7 +212,7 @@
+ 	// test refuses to run while one is up, so both modes exit before the
+ 	// proxies and the tunnel supervisor start.
+ 	if listMode {
+-		return runServers(ctx, be, *speedTest, tag)
++		return runServers(ctx, be, *speedTest, tag, *jsonOut)
+ 	}
+ 
+ 	// Validate the requested server before the supervisor starts retrying a
+diff -urN orig/lantern-core/cmd/lantern-proxy/servers.go modd/lantern-core/cmd/lantern-proxy/servers.go
+--- orig/lantern-core/cmd/lantern-proxy/servers.go	2026-11-28 11:46:48.924962878 -0500
++++ modd/lantern-core/cmd/lantern-proxy/servers.go	2026-11-28 11:53:06.628839108 -0500
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"context"
++	"encoding/json"
+ 	"errors"
+ 	"fmt"
+ 	"os"
+@@ -32,7 +33,9 @@
+ // runServers prints the servers Lantern's config offers. With probe it also
+ // tests every server and sorts the reachable ones by latency. selectTag, when
+ // set, is the server the user asked to pin, so it is validated and marked.
+-func runServers(ctx context.Context, be *backend.LocalBackend, probe bool, selectTag string) error {
++// With jsonOut the machine-readable RADIANCE_SERVERS_JSON line replaces the
++// table, which is what the Niloofar app parses.
++func runServers(ctx context.Context, be *backend.LocalBackend, probe bool, selectTag string, jsonOut bool) error {
+ 	svrs, err := waitForServers(ctx, be)
+ 	if err != nil {
+ 		return err
+@@ -47,13 +50,19 @@
+ 	} else if srv, ok, err := be.SelectedServer(); err == nil && ok && srv != nil {
+ 		selected = srv.Tag
+ 	}
+-	if !probe {
+-		printServerList(svrs, selected)
+-	} else {
+-		results, err := probeServers(ctx, be)
++	var results map[string]uint16
++	if probe {
++		results, err = probeServers(ctx, be)
+ 		if err != nil {
+ 			return err
+ 		}
++	}
++	switch {
++	case jsonOut:
++		printServersJSON(svrs, selected, results, probe)
++	case !probe:
++		printServerList(svrs, selected)
++	default:
+ 		printSpeedTest(svrs, selected, results)
+ 	}
+ 	if selectTag != "" {
+@@ -238,3 +247,44 @@
+ 	}
+ 	return strings.Join(parts, ", ")
+ }
++
++// printServersJSON writes one RADIANCE_SERVERS_JSON line: a JSON array a
++// script parses in a single read. With probe results, answered servers carry
++// their measured latency_ms and the rest are reachable:false; without any, the
++// reachability is null and the caller measures on its own.
++func printServersJSON(svrs []*servers.Server, selected string, results map[string]uint16, probed bool) {
++	type entry struct {
++		Name        string  `json:"name"`
++		Addr        string  `json:"addr"`
++		Protocol    string  `json:"protocol"`
++		CountryCode string  `json:"country_code"`
++		Reachable   *bool   `json:"reachable"`
++		LatencyMs   *uint16 `json:"latency_ms"`
++	}
++	out := make([]entry, 0, len(svrs))
++	for _, srv := range sortServers(svrs) {
++		item := entry{
++			Name:        srv.Tag,
++			Protocol:    srv.Type,
++			CountryCode: serverLocation(srv),
++		}
++		if probed {
++			if ms, ok := results[srv.Tag]; ok {
++				yes := true
++				latency := ms
++				item.Reachable = &yes
++				item.LatencyMs = &latency
++			} else {
++				no := false
++				item.Reachable = &no
++			}
++		}
++		out = append(out, item)
++	}
++	payload, err := json.Marshal(out)
++	if err != nil {
++		fmt.Fprintf(os.Stderr, "servers json: %v\n", err)
++		return
++	}
++	fmt.Printf("RADIANCE_SERVERS_JSON %s\n", payload)
++}

@@ -2,6 +2,7 @@ package com.ffvpn.client
 
 import android.app.Application
 import com.ffvpn.client.core.AetherCore
+import com.ffvpn.client.core.AetherRunner
 import com.ffvpn.client.core.AppState
 import com.ffvpn.client.core.CaBundle
 import com.ffvpn.client.core.CoreRegistry
@@ -13,6 +14,7 @@ import com.ffvpn.client.core.GithubUpdates
 import com.ffvpn.client.core.LanternCore
 import com.ffvpn.client.core.LogRetention
 import com.ffvpn.client.core.NetworkMonitor
+import com.ffvpn.client.core.NullDpiCore
 import com.ffvpn.client.core.OpenRungCore
 import com.ffvpn.client.core.OperaCore
 import com.ffvpn.client.core.Prefs
@@ -47,17 +49,34 @@ class App : Application() {
         CoreRegistry.register(GephCore())
         CoreRegistry.register(OperaCore())
         CoreRegistry.register(TorCore())
+        // NullDPI is a core of its own whenever the assistant is off; with the
+        // assistant on it becomes the helper every other core dials through, and
+        // the pickers hide it. It sits last in the picker.
+        CoreRegistry.register(NullDpiCore())
         CoreRegistry.all().forEach { core ->
             runCatching { core.init(this) }
                 .onFailure { AppState.log("core ${core.id} init failed: ${it.message ?: it.javaClass.simpleName}") }
         }
         restoreSettings()
+        // The Aether relay, when the setting has it picked, connects on its
+        // own before any core asks for it: the enrol and the gateway hunt run
+        // now, and the next connect either rides it or goes direct without
+        // waiting for it.
+        AetherRunner.warmStart(this)
         NetworkMonitor.start(this)
         GithubUpdates.autoCheck()
     }
 
     private fun restoreSettings() {
-        val core = CoreRegistry.get(Prefs.coreId.ifBlank { null })
+        val dialer = Prefs.dialerMode
+        // A core the picked assistant turns into a helper is not a choice, so a
+        // stored selection of one lands on the first core still offered.
+        val stored = CoreRegistry.get(Prefs.coreId.ifBlank { null })
+        val core = if (stored in CoreRegistry.choices(dialer)) {
+            stored
+        } else {
+            CoreRegistry.fallback(dialer) ?: stored
+        }
         if (Prefs.coreId != core.id) {
             Prefs.coreId = core.id
         }
@@ -65,7 +84,8 @@ class App : Application() {
             it.copy(
                 mode = Prefs.mode,
                 coreId = core.id,
-                shareLan = Prefs.shareLan
+                shareLan = Prefs.shareLan,
+                dialer = dialer
             )
         }
     }

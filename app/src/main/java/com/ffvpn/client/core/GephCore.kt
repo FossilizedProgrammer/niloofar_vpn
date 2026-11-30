@@ -23,6 +23,9 @@ class GephCore : VpnCore {
     override val id = "geph"
     override val proxyAddress get() = Prefs.socksAddress
 
+    /** The engine takes run --upstream, so broker and tunnel dials can be reshaped. */
+    override val supportsNullDpi = true
+
     /** The engine resolves on its own side; the bridge answers DNS from its mapped cache. */
     override val vpnDnsServers: List<String> = listOf(MAPPED_DNS)
 
@@ -134,6 +137,15 @@ class GephCore : VpnCore {
             add(Prefs.httpPort.toString())
             add("--cache")
             add(GephServers.cachePath(workDir).absolutePath)
+            // With the setting on, everything the engine dials on its own —
+            // broker and bridges/exits alike — goes through the NullDPI
+            // core's local proxy, so the handshakes a filter sees are the
+            // reshaped ones.
+            NullDpiRunner.proxyAddress?.let { through ->
+                add("--upstream")
+                add(NullDpiSpec.dialProxyUrl(through))
+                AppState.log("engine $id dialing through the dial-assist proxy at $through")
+            }
         }
         val child = try {
             ProcessBuilder(command)

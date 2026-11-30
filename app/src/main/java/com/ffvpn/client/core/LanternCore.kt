@@ -18,6 +18,9 @@ class LanternCore : VpnCore {
     override val id = "lantern"
     override val proxyAddress get() = Prefs.socksAddress
 
+    /** The engine takes --upstream, so its config fetch and tunnel can be reshaped. */
+    override val supportsNullDpi = true
+
     @Volatile
     private var context: Context? = null
 
@@ -90,9 +93,11 @@ class LanternCore : VpnCore {
                 AppState.log("engine $id has no server list")
                 return Texts.endpointNotFound
             }
-            val probed = LanternServers.probe(listed, stop = { stopping }) { AppState.log(it) }
-            if (stopping) return null
-            candidates = order(LanternServers.rank(probed))
+            // The engine's own speed test already timed every server; rank on
+            // what it measured instead of probing from here.
+            candidates = order(
+                LanternServers.rank(listed.map { RadianceCandidate(it, it.latencyMs) })
+            )
             AppState.log("engine $id trying ${candidates.size} ranked server(s)")
             return attemptFrom(0, TOTAL_BUDGET_MS)
         }
@@ -265,12 +270,24 @@ class LanternCore : VpnCore {
     override fun isVpnRunning(): Boolean =
         vpnStarted && runCatching { Tun2Socks.TProxyIsRunning() }.getOrDefault(false)
 
-    private fun args(server: RadianceServer): List<String> = listOf(
-        "--data-path", workDir.absolutePath,
-        "--socks-addr", Prefs.socksAddress,
-        "--server", server.tag,
-        "--log-level", "info"
-    )
+    private fun args(server: RadianceServer): List<String> = buildList {
+        addAll(
+            listOf(
+                "--data-path", workDir.absolutePath,
+                "--socks", Prefs.socksAddress,
+                "--http", Prefs.httpAddress,
+                "--select", server.tag,
+                "--log-level", "info"
+            )
+        )
+        // With the setting on, the tunnel to Lantern's servers — and the config
+        // and account fetches around it — goes through the NullDPI core's
+        // local proxy, so the handshakes a filter sees are the reshaped ones.
+        NullDpiRunner.proxyAddress?.let { through ->
+            addAll(listOf("--upstream", NullDpiSpec.dialProxyUrl(through)))
+            AppState.log("engine $id dialing through the dial-assist proxy at $through")
+        }
+    }
 
     private fun pumpLogs(child: Process) {
         EngineProc.attach(
@@ -349,7 +366,9 @@ class LanternCore : VpnCore {
         const val LOOPBACK = "127.0.0.1"
         const val MAPPED_DNS = "9.9.9.9"
         const val TUNNEL_FILE = "tunnel.yml"
-        const val SERVING_MARKER = "RADIANCE_READY"
+
+        /** What the engine logs the moment its tunnel is up and proxying. */
+        const val SERVING_MARKER = "Tunnel connected"
         const val PER_SERVER_MS = 150_000L
         const val TOTAL_BUDGET_MS = 420_000L
     }

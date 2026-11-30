@@ -17,6 +17,9 @@ class SstpCore : VpnCore {
     override val id = "sstp"
     override val proxyAddress get() = Prefs.socksAddress
 
+    /** The engine takes -proxy, so the SSTP server dial can be reshaped. */
+    override val supportsNullDpi = true
+
     @Volatile
     private var context: Context? = null
 
@@ -275,16 +278,27 @@ class SstpCore : VpnCore {
     override fun isVpnRunning(): Boolean =
         vpnStarted && runCatching { Tun2Socks.TProxyIsRunning() }.getOrDefault(false)
 
-    private fun args(endpoint: SstpEndpoint): List<String> = listOf(
-        "-server", endpoint.ip,
-        "-port", endpoint.port.toString(),
-        "-user", PPP_USER,
-        "-pass", PPP_PASS,
-        "-socks", Prefs.socksAddress,
-        "-http", "",
-        "-dns", TUNNEL_DNS,
-        "-mtu", MTU.toString()
-    )
+    private fun args(endpoint: SstpEndpoint): List<String> = buildList {
+        addAll(
+            listOf(
+                "-server", endpoint.ip,
+                "-port", endpoint.port.toString(),
+                "-user", PPP_USER,
+                "-pass", PPP_PASS,
+                "-socks", Prefs.socksAddress,
+                "-http", "",
+                "-dns", TUNNEL_DNS,
+                "-mtu", MTU.toString()
+            )
+        )
+        // With the setting on, the SSTP server itself is reached through the
+        // NullDPI core's local proxy, so its handshake is the reshaped one.
+        NullDpiRunner.proxyAddress?.let { through ->
+            add("-proxy")
+            add(NullDpiSpec.dialProxyUrl(through))
+            AppState.log("engine $id dialing through the dial-assist proxy at $through")
+        }
+    }
 
     private fun pumpLogs(child: Process) {
         EngineProc.attach(

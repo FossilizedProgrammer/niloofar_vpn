@@ -3,22 +3,21 @@ package com.ffvpn.client.core
 import android.content.Context
 import android.os.SystemClock
 import java.io.File
-import java.net.InetSocketAddress
-import java.net.Socket
-import java.util.concurrent.Callable
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** One entry of the list the radiance engine publishes for itself. */
+/**
+ * One entry of the list the lantern engine publishes for itself. [latencyMs]
+ * is the engine's own URL-test time; -1 means the engine never measured this
+ * server (it did not answer, or the run carried no speed test).
+ */
 data class RadianceServer(
     val tag: String,
     val address: String,
     val protocol: String,
     val country: String,
-    val reachable: Boolean?
+    val reachable: Boolean?,
+    val latencyMs: Int = -1
 )
 
 /** A server plus how long it took us to reach it. */
@@ -30,15 +29,14 @@ data class RadianceCandidate(
 /**
  * Prepares the list of available servers the way the reference client does:
  * ask the engine itself (so the list always comes from the same control plane
- * that will serve the traffic), cache it, then measure which entry answers
- * fastest so the core can dial the best one first.
+ * that will serve the traffic) and let its own speed test rank the entries —
+ * an offline URL test through the tunnel protocol, which a plain TCP connect
+ * from us cannot approximate.
  */
 object LanternServers {
     private const val MARKER = "RADIANCE_SERVERS_JSON "
     private const val CACHE_FILE = "lantern_servers.json"
-    private const val LIST_TIMEOUT_MS = 150_000L
-    private const val TCP_TIMEOUT_MS = 5_000
-    private const val CONCURRENCY = 8
+    private const val LIST_TIMEOUT_MS = 180_000L
 
     fun workDir(context: Context): File = File(context.applicationContext.filesDir, "lantern")
 
@@ -47,20 +45,29 @@ object LanternServers {
 
     fun cacheFile(workDir: File): File = File(workDir, CACHE_FILE)
 
-    /** Runs `--list-servers --check` once and returns the parsed list. */
+    /**
+     * Runs `--list-servers --speed-test --json` once and returns the parsed
+     * list, engine latencies included. With the setting on the listing rides
+     * the NullDPI core like every other dial the engine makes.
+     */
     fun fetch(
         binary: File,
         workDir: File,
         stop: () -> Boolean,
         log: (String) -> Unit
     ): List<RadianceServer> {
+        val args = mutableListOf(
+            binary.absolutePath,
+            "--data-path", workDir.absolutePath,
+            "--list-servers", "--speed-test", "--json",
+            "--log-level", "warn"
+        )
+        NullDpiRunner.proxyAddress?.let { through ->
+            args.addAll(listOf("--upstream", NullDpiSpec.dialProxyUrl(through)))
+            log("engine lantern listing through the nulldpi core at $through")
+        }
         val child = try {
-            ProcessBuilder(
-                binary.absolutePath,
-                "--data-path", workDir.absolutePath,
-                "--list-servers", "--check",
-                "--log-level", "warn"
-            )
+            ProcessBuilder(args)
                 .directory(workDir)
                 .redirectErrorStream(true)
                 .also { CaBundle.applyTo(it) }
@@ -88,7 +95,10 @@ object LanternServers {
             return readCache(workDir)
         }
         writeCache(workDir, payload!!)
-        log("engine lantern listed ${list.size} server(s)")
+        log(
+            "engine lantern listed ${list.size} server(s), " +
+                list.count { it.latencyMs >= 0 } + " answered its speed test"
+        )
         return list
     }
 
@@ -101,13 +111,15 @@ object LanternServers {
                 val tag = item.optString("name")
                 if (tag.isBlank()) continue
                 val reachable = if (item.isNull("reachable")) null else item.optBoolean("reachable")
+                val latency = if (item.isNull("latency_ms")) -1 else item.optInt("latency_ms", -1)
                 add(
                     RadianceServer(
                         tag = tag,
                         address = item.optString("addr"),
                         protocol = item.optString("protocol"),
                         country = item.optString("country_code").ifBlank { item.optString("country") },
-                        reachable = reachable
+                        reachable = reachable,
+                        latencyMs = latency
                     )
                 )
             }
@@ -121,55 +133,9 @@ object LanternServers {
     fun readCache(workDir: File): List<RadianceServer> =
         runCatching { parse(cacheFile(workDir).readText()) }.getOrDefault(emptyList())
 
-    /** Times a plain TCP connect to each server address, in parallel. */
-    fun probe(
-        servers: List<RadianceServer>,
-        stop: () -> Boolean,
-        log: (String) -> Unit
-    ): List<RadianceCandidate> {
-        if (servers.isEmpty()) return emptyList()
-        val next = AtomicInteger(0)
-        val pool = Executors.newFixedThreadPool(CONCURRENCY.coerceAtMost(servers.size))
-        val results = try {
-            servers.map { server ->
-                pool.submit(Callable { RadianceCandidate(server, probeAddress(server.address, stop)) })
-            }.map { future ->
-                if (stop()) {
-                    future.cancel(true)
-                    null
-                } else {
-                    runCatching { future.get() }.getOrNull()
-                }
-            }
-        } finally {
-            pool.shutdownNow()
-        }
-        val ranked = results.filterNotNull()
-        log(
-            "engine lantern probed ${ranked.size}/${servers.size} server(s): " +
-                ranked.count { it.latencyMs >= 0 } + " reachable"
-        )
-        return ranked
-    }
-
-    private fun probeAddress(address: String, stop: () -> Boolean): Int {
-        val host = address.substringBeforeLast(':').removeSurrounding("[", "]")
-        val port = address.substringAfterLast(':').toIntOrNull() ?: return -1
-        if (host.isBlank() || stop()) return -1
-        val startedAt = SystemClock.elapsedRealtime()
-        return try {
-            Socket().use { socket ->
-                socket.connect(InetSocketAddress(host, port), TCP_TIMEOUT_MS)
-                (SystemClock.elapsedRealtime() - startedAt).toInt()
-            }
-        } catch (_: Throwable) {
-            -1
-        }
-    }
-
     /**
      * Engine-verified servers first, then unreachable ones; inside each group
-     * the lowest measured TCP latency wins, and ties break on the tag so the
+     * the engine's own measured latency wins, and ties break on the tag so the
      * order stays stable between attempts.
      */
     fun rank(candidates: List<RadianceCandidate>): List<RadianceCandidate> =

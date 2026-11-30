@@ -9,7 +9,7 @@ APK_DIR="app/build/outputs/apk/release"
 ABIS=(armeabi-v7a arm64-v8a)
 LIBRARIES=(
     libaether.so libc2tun.so libffvpn.so libfluxcore.so liblantern.so liblyrebird.so libopenrung.so
-    libsstp.so libsunlion.so libsunlionbridge.so libtor.so libtorrunner.so
+    libnulldpi.so libsstp.so libsunlion.so libsunlionbridge.so libtor.so libtorrunner.so
     libveepn.so libgeph.so libopera.so
 )
 ASSETS=(

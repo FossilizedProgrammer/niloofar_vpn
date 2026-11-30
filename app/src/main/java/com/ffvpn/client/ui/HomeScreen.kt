@@ -48,14 +48,18 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Widgets
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -84,8 +88,10 @@ import com.ffvpn.client.BuildConfig
 import com.ffvpn.client.R
 import com.ffvpn.client.Texts
 import com.ffvpn.client.core.AppState
+import com.ffvpn.client.core.AppState.RelayState
 import com.ffvpn.client.core.CoreRegistry
 import com.ffvpn.client.core.GithubUpdates
+import com.ffvpn.client.core.DialerMode
 import com.ffvpn.client.core.Prefs
 import com.ffvpn.client.core.ServerChoice
 import com.ffvpn.client.core.StatusText
@@ -104,6 +110,51 @@ fun HomeScreen(
 ) {
     val context = LocalContext.current
     val phase = phaseOf(state)
+
+    // The one-time introduction of the NullDPI and Aether relay options: it
+    // shows on the first launch after the update and never again once the
+    // person asks it to stop.
+    var whatsNewOpen by remember { mutableStateOf(!Prefs.whatsNewSeen) }
+    var whatsNewKeepHidden by remember { mutableStateOf(true) }
+    if (whatsNewOpen) {
+        AlertDialog(
+            onDismissRequest = {
+                whatsNewOpen = false
+                if (whatsNewKeepHidden) Prefs.whatsNewSeen = true
+            },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text(Texts.whatsNewTitle, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = Texts.whatsNewBody,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { whatsNewKeepHidden = !whatsNewKeepHidden },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(checked = whatsNewKeepHidden, onCheckedChange = {
+                            whatsNewKeepHidden = it
+                        })
+                        Text(
+                            text = Texts.whatsNewDontShow,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    whatsNewOpen = false
+                    if (whatsNewKeepHidden) Prefs.whatsNewSeen = true
+                }) { Text(Texts.whatsNewGotIt) }
+            }
+        )
+    }
+
     val accent = when (phase) {
         Phase.Off -> Lotus.idle
         Phase.Connecting, Phase.Disconnecting -> MaterialTheme.colorScheme.secondary
@@ -137,6 +188,21 @@ fun HomeScreen(
             TopBar(onOpenTools, onOpenSettings, onOpenDonate)
             Spacer(Modifier.height(14.dp))
             CorePicker(state, enabled = !state.running && !state.busy && !state.disconnecting)
+            // NullDPI is the one core whose reach is limited by design: with no
+            // exit of its own it opens only what this phone can already reach.
+            // The line under the picker says what that means before the sites
+            // that stay shut are blamed on the app.
+            if (state.coreId == "nulldpi") {
+                Spacer(Modifier.height(8.dp))
+                CoreNote(Texts.nullDpiCoreNote)
+            }
+            // With the Aether relay picked as the upstream, its connection is
+            // its own thing, up and down with the setting instead of with a
+            // core — this is the little line that says where it stands.
+            if (state.dialer == DialerMode.AETHER) {
+                Spacer(Modifier.height(10.dp))
+                RelayChip(state.relay)
+            }
             if (ServerChoice.supports(state.coreId)) {
                 Spacer(Modifier.height(10.dp))
                 ServerChip(
@@ -273,7 +339,9 @@ private fun BrandMark() {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CorePicker(state: AppState.State, enabled: Boolean) {
-    val cores = CoreRegistry.all()
+    // A core the picked assistant turns into a helper is not offered: Aether is
+    // the relay then, and NullDPI is what the other cores dial through.
+    val cores = CoreRegistry.choices(state.dialer)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -510,6 +578,66 @@ private fun StatusBlock(state: AppState.State, phase: Phase, accent: Color) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
                 )
             }
+        }
+    }
+}
+
+/** A quiet line under the picker, for a core that has to explain its reach. */
+@Composable
+private fun CoreNote(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+        textAlign = TextAlign.Center,
+        modifier = Modifier.padding(horizontal = 18.dp)
+    )
+}
+
+/** The Aether relay's state, as a small pill: a dot and where it stands. */
+@Composable
+private fun RelayChip(relay: AppState.RelayState) {
+    // The connecting dot breathes; the other two states are still on purpose.
+    val transition = rememberInfiniteTransition(label = "relay")
+    val pulse by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            tween(900, easing = FastOutSlowInEasing),
+            RepeatMode.Reverse
+        ),
+        label = "relayPulse"
+    )
+    val accent = when (relay) {
+        RelayState.CONNECTED -> MaterialTheme.colorScheme.primary
+        RelayState.STARTING -> MaterialTheme.colorScheme.secondary
+        RelayState.OFF -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.4f))
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(accent.copy(alpha = if (relay == RelayState.STARTING) pulse else 0.9f))
+            )
+            Spacer(Modifier.width(7.dp))
+            Text(
+                text = when (relay) {
+                    RelayState.CONNECTED -> Texts.relayConnected
+                    RelayState.STARTING -> Texts.relayStarting
+                    RelayState.OFF -> Texts.relayOff
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = accent
+            )
         }
     }
 }

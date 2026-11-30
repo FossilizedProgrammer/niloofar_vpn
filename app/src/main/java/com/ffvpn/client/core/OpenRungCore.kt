@@ -18,6 +18,10 @@ class OpenRungCore : VpnCore {
     override val id = "openrung"
     override val proxyAddress get() = Prefs.socksAddress
 
+    // No upstream dialer yet: the vendored engine predates the -proxy flag, and
+    // the current source needs a connectcore rebuild that is not worth the risk
+    // here. The service logs that the nulldpi setting does not apply to it.
+
     @Volatile
     private var context: Context? = null
 

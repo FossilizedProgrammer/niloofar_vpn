@@ -14,6 +14,9 @@ import java.util.concurrent.TimeUnit
  */
 class AetherCore : VpnCore {
     override val id = "aether"
+
+    /** The engine takes --upstream, so every dial it makes can be reshaped. */
+    override val supportsNullDpi = true
     override val proxyAddress get() = Prefs.socksAddress
 
     @Volatile
@@ -192,17 +195,33 @@ class AetherCore : VpnCore {
         listener?.invoke(code, message, data)
     }
 
-    private fun http2Args(): List<String> = commonArgs() + listOf("--masque", "--h2")
+    private fun http2Args(): List<String> =
+        commonArgs() + listOf("--masque", "--h2")
 
     /** Default carrier and scan, chosen automatically by the engine. */
-    private fun automaticArgs(): List<String> = commonArgs() + listOf("--masque", "--h3")
+    private fun automaticArgs(): List<String> =
+        commonArgs() + listOf("--masque", "--h3")
 
-    private fun commonArgs(): List<String> = listOf(
-        "--bind", Prefs.socksAddress,
-        "--config", File(workDir, IDENTITY_FILE).absolutePath,
-        "--log-level", "info",
-        "--scan", "balanced"
-    )
+    private fun commonArgs(): List<String> = buildList {
+        addAll(
+            listOf(
+                "--bind", Prefs.socksAddress,
+                "--config", File(workDir, IDENTITY_FILE).absolutePath,
+                "--log-level", "info",
+                "--scan", "balanced"
+            )
+        )
+        // With the setting on, every dial the engine makes — the WARP API, the
+        // edge scan and the masque gateways — goes through the NullDPI core's
+        // local proxy, so the handshakes a filter sees are the reshaped ones.
+        // This is the only path by which the exit ask above can reach Cloudflare
+        // on a link that filters the edge itself.
+        NullDpiRunner.proxyAddress?.let { through ->
+            add("--upstream")
+            add(NullDpiSpec.dialProxyUrl(through))
+            AppState.log("engine $id dialing through the dial-assist proxy at $through")
+        }
+    }
 
     private fun writeTunnelConfig(): File {
         val file = File(workDir, TUNNEL_FILE)
