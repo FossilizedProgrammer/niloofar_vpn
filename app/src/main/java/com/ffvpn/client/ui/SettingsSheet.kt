@@ -60,8 +60,6 @@ import com.ffvpn.client.core.AetherRunner
 import com.ffvpn.client.core.CoreRegistry
 import com.ffvpn.client.core.DialerMode
 import com.ffvpn.client.core.GithubUpdates
-import com.ffvpn.client.core.NullDpiStrategies
-import com.ffvpn.client.core.NullDpiTuner
 import com.ffvpn.client.core.Prefs
 import com.ffvpn.client.core.TorBridges
 import com.ffvpn.client.core.AppState.RelayState
@@ -101,13 +99,6 @@ fun SettingsSheet(
     var torBridges by remember { mutableStateOf(Prefs.torUseBridges) }
     var psiphonConduit by remember { mutableStateOf(Prefs.psiphonConduit) }
     var dialerMode by remember { mutableStateOf(Prefs.dialerMode) }
-    var nullDpiStrategy by remember {
-        mutableStateOf(NullDpiStrategies.effective(Prefs.nullDpiStrategy))
-    }
-    var tuningStrategy by remember { mutableStateOf(false) }
-    var strategyStatus by remember { mutableStateOf("") }
-    var strategyScores by remember { mutableStateOf(emptyList<String>()) }
-    var strategyWorking by remember { mutableStateOf(Prefs.nullDpiWorking) }
     var killSwitch by remember { mutableStateOf(Prefs.killSwitch) }
     var coreId by remember { mutableStateOf(state.coreId.ifBlank { CoreRegistry.default().id }) }
     var socksPort by remember { mutableStateOf(Prefs.socksPort.toString()) }
@@ -143,7 +134,7 @@ fun SettingsSheet(
     }
 
     /**
-     * Applying the assistant also decides what may stay selected: the core the
+     * Applying the path also decides what may stay selected: the core the
      * new path turns into a helper cannot remain the chosen tunnel, so it steps
      * aside for the first core the path still offers.
      */
@@ -254,8 +245,7 @@ fun SettingsSheet(
 
             Section(Texts.core, Texts.coreHint) {
                 // A core the picked assistant turns into a helper is not a
-                // choice here either: Aether is the relay then, and NullDPI is
-                // what the other cores dial through.
+                // choice here either: Aether is the relay then.
                 val cores = CoreRegistry.choices(dialerMode)
                 cores.forEach { core ->
                     ChoiceRow(
@@ -441,15 +431,6 @@ fun SettingsSheet(
                     AetherRunner.stop()
                 }
                 DialerOption(
-                    label = Texts.dialerNullDpi,
-                    subtitle = Texts.nullDpiSwitchHint,
-                    selected = dialerMode == DialerMode.NULLDPI,
-                    enabled = !running
-                ) {
-                    pickDialer(DialerMode.NULLDPI)
-                    AetherRunner.stop()
-                }
-                DialerOption(
                     label = Texts.aetherUpstreamSwitch,
                     subtitle = Texts.aetherUpstreamSwitchHint,
                     selected = dialerMode == DialerMode.AETHER,
@@ -481,114 +462,6 @@ fun SettingsSheet(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                }
-            }
-
-            // The handshake shape belongs to NullDPI alone: it is shown while
-            // that core is the chosen tunnel or the assistant every dial rides.
-            if (coreId == "nulldpi" || dialerMode == DialerMode.NULLDPI) {
-                Section(Texts.nullDpiStrategyTitle, Texts.nullDpiStrategyHint) {
-                    NullDpiStrategies.choices.forEach { choice ->
-                        ChoiceRow(
-                            label = if (choice.id == NullDpiStrategies.DEFAULT) {
-                                Texts.nullDpiStrategyDefault(choice.label)
-                            } else {
-                                choice.label
-                            },
-                            selected = nullDpiStrategy == choice.id,
-                            working = choice.id in strategyWorking,
-                            enabled = !running && !tuningStrategy
-                        ) {
-                            nullDpiStrategy = choice.id
-                            Prefs.nullDpiStrategy = choice.id
-                            strategyStatus = ""
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            tuningStrategy = true
-                            strategyStatus = Texts.nullDpiStrategyTesting
-                            scope.launch {
-                                try {
-                                    val report = withContext(Dispatchers.IO) { NullDpiTuner.run(context) }
-                                    strategyScores = report.tried.take(MAX_SCORE_LINES).map {
-                                        Texts.nullDpiStrategyScore(
-                                            NullDpiStrategies.label(it.strategy),
-                                            it.reached,
-                                            it.total
-                                        )
-                                    }
-                                    // Every shape that opened a test site stays
-                                    // green; the test never picks for the user.
-                                    strategyWorking = report.green.map { it.strategy }.toSet()
-                                    Prefs.nullDpiWorking = strategyWorking
-                                    if (report.green.isNotEmpty()) {
-                                        strategyStatus = Texts.nullDpiStrategyGreen(
-                                            report.green.joinToString {
-                                                NullDpiStrategies.label(it.strategy)
-                                            }
-                                        )
-                                        Logs.add(
-                                            "nulldpi",
-                                            "working strategies: " + report.green.joinToString {
-                                                "${it.strategy} (${it.reached}/${it.total})"
-                                            }
-                                        )
-                                    } else if (report.controlOpened) {
-                                        strategyStatus = Texts.nullDpiStrategyBlockedAddresses(
-                                            NullDpiStrategies.label(report.baseline)
-                                        )
-                                        Logs.add(
-                                            "nulldpi",
-                                            "no strategy opened the test sites; the control site did"
-                                        )
-                                    } else {
-                                        strategyStatus = Texts.nullDpiStrategyNothing(
-                                            NullDpiStrategies.label(report.baseline)
-                                        )
-                                    }
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (t: Throwable) {
-                                    strategyStatus = t.message ?: t.javaClass.simpleName
-                                } finally {
-                                    tuningStrategy = false
-                                }
-                            }
-                        },
-                        enabled = !running && !tuningStrategy,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        if (tuningStrategy) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.size(8.dp))
-                        }
-                        Text(
-                            if (tuningStrategy) Texts.nullDpiStrategyTesting
-                            else Texts.nullDpiStrategyTest
-                        )
-                    }
-                    if (strategyStatus.isNotBlank()) {
-                        Text(
-                            text = strategyStatus,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.tertiary
-                        )
-                    }
-                    strategyScores.forEach { line ->
-                        Text(
-                            text = line,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    if (running) {
-                        Text(
-                            text = stringResource(R.string.settings_next_connect),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
                 }
             }
 
@@ -1144,5 +1017,3 @@ private fun looksUnconfirmed(problem: String): Boolean =
 private const val VERIFY_ATTEMPTS = 40
 private const val VERIFY_RETRY_MS = 4_000L
 
-/** The best-scoring strategies the test leaves on screen. */
-private const val MAX_SCORE_LINES = 5

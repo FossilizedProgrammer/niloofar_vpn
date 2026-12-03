@@ -20,7 +20,7 @@ class OpenRungCore : VpnCore {
 
     // No upstream dialer yet: the vendored engine predates the -proxy flag, and
     // the current source needs a connectcore rebuild that is not worth the risk
-    // here. The service logs that the nulldpi setting does not apply to it.
+    // here. The service logs that the dial-assist setting does not apply to it.
 
     @Volatile
     private var context: Context? = null

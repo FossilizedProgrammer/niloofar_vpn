@@ -14,7 +14,6 @@ import com.ffvpn.client.core.GithubUpdates
 import com.ffvpn.client.core.LanternCore
 import com.ffvpn.client.core.LogRetention
 import com.ffvpn.client.core.NetworkMonitor
-import com.ffvpn.client.core.NullDpiCore
 import com.ffvpn.client.core.OpenRungCore
 import com.ffvpn.client.core.OperaCore
 import com.ffvpn.client.core.Prefs
@@ -49,10 +48,6 @@ class App : Application() {
         CoreRegistry.register(GephCore())
         CoreRegistry.register(OperaCore())
         CoreRegistry.register(TorCore())
-        // NullDPI is a core of its own whenever the assistant is off; with the
-        // assistant on it becomes the helper every other core dials through, and
-        // the pickers hide it. It sits last in the picker.
-        CoreRegistry.register(NullDpiCore())
         CoreRegistry.all().forEach { core ->
             runCatching { core.init(this) }
                 .onFailure { AppState.log("core ${core.id} init failed: ${it.message ?: it.javaClass.simpleName}") }

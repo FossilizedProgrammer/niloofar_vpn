@@ -13,10 +13,9 @@ import java.net.Socket
  * is a path most filters treat as ordinary browser traffic to a CDN, so an
  * engine whose own dial would be matched and cut keeps a route through it.
  *
- * It is a path of its own, not a layer under the NullDPI core: the assistant
- * takes one path at a time, so picking this one stops the NullDPI core rather
- * than chaining the two. The cores read [NullDpiRunner.proxyAddress], which
- * resolves to this relay while the setting holds.
+ * It is a path of its own, not a layer under any other assistant: the
+ * assistant takes one path at a time, so this relay is the only one. The cores
+ * read [proxyAddress], which resolves to this relay while the setting holds.
  *
  * Lifecycle follows the setting, not a session: [warmStart] is called the
  * moment the setting is picked and again at app open, and the relay then runs

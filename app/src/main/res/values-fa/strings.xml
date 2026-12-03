@@ -130,6 +130,8 @@
     <string name="update_checking">در حال بررسی…</string>
     <string name="update_current">نسخه‌ای جدیدتر از %1$s پیدا نشد. بیلدهای هم‌شماره مقایسه نمی‌شوند؛ صفحهٔ انتشار را ببینید.</string>
     <string name="update_available">نسخهٔ %1$s منتشر شده است.</string>
+    <string name="update_downloading">در حال دانلود نسخهٔ %1$s — %2$d%%</string>
+    <string name="update_download_failed">دانلود نسخهٔ جدید انجام نشد. برای تلاش دوباره بزنید.</string>
     <string name="update_get">صفحهٔ انتشار</string>
     <string name="update_failed">به گیت‌هاب نرسید. دوباره امتحان کنید؛ اگر شبکه نیاز دارد، تونل را روشن کنید.</string>
 </resources>

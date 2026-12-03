@@ -130,6 +130,8 @@
     <string name="update_checking">正在检查…</string>
     <string name="update_current">未找到比 %1$s 更新的版本。不比较版本号相同的构建；请查看发布页面。</string>
     <string name="update_available">新版本 %1$s 已发布。</string>
+    <string name="update_downloading">正在下载版本 %1$s — %2$d%%</string>
+    <string name="update_download_failed">无法下载更新。点按重试。</string>
     <string name="update_get">打开发布页面</string>
     <string name="update_failed">无法连接 GitHub。请重试；如网络需要，请开启隧道。</string>
 </resources>

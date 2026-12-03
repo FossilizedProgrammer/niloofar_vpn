@@ -22,9 +22,6 @@ class VeepnCore : VpnCore {
     override val id = "veepn"
     override val proxyAddress get() = Prefs.socksAddress
 
-    /** The CLI takes --upstream, so the server dials can be reshaped. */
-    override val supportsNullDpi = true
-
     /** sing-box resolves on its own side; the bridge answers DNS from its mapped cache. */
     override val vpnDnsServers: List<String> = listOf(MAPPED_DNS)
 
@@ -104,12 +101,12 @@ class VeepnCore : VpnCore {
             add(Prefs.socksPort.toString())
             add("--http")
             add(Prefs.httpPort.toString())
-            // With the setting on, the VeePN servers are reached through the
-            // NullDPI core's local proxy, so the handshakes a filter sees are
-            // the reshaped ones.
-            NullDpiRunner.proxyAddress?.let { through ->
+            // With the Aether relay picked, the VeePN servers are reached
+            // through the relay's local proxy, so the handshakes a filter sees
+            // are ordinary CDN traffic.
+            AetherRunner.proxyAddress?.let { through ->
                 add("--upstream")
-                add(NullDpiSpec.dialProxyUrl(through))
+                add("socks5://$through")
                 AppState.log("engine $id dialing through the dial-assist proxy at $through")
             }
         }

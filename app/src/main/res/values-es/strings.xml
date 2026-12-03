@@ -130,6 +130,8 @@
     <string name="update_checking">Buscando…</string>
     <string name="update_current">No se encontró una versión posterior a %1$s. Las compilaciones con el mismo número no se comparan; consulta la página de versiones.</string>
     <string name="update_available">Hay una versión %1$s disponible.</string>
+    <string name="update_downloading">Descargando la versión %1$s — %2$d%%</string>
+    <string name="update_download_failed">No se pudo descargar la actualización. Toca para intentarlo de nuevo.</string>
     <string name="update_get">Abrir la página de la versión</string>
     <string name="update_failed">No se pudo conectar con GitHub. Inténtalo de nuevo; si la red lo necesita, activa el túnel.</string>
 </resources>

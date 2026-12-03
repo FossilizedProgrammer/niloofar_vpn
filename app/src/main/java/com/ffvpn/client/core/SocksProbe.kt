@@ -85,7 +85,7 @@ internal object SocksProbe {
                 System.currentTimeMillis() - startedAt
             }
         } catch (t: Throwable) {
-            AppState.log("nulldpi probe $host: ${t.message ?: t.javaClass.simpleName}")
+            AppState.log("probe $host: ${t.message ?: t.javaClass.simpleName}")
             null
         }
     }

@@ -41,20 +41,9 @@ object Reachability {
         "api.ipify.org" to "ipify"
     )
 
-    /**
-     * The NullDPI core is not a tunnel: it opens only what this phone's own
-     * address can already reach. Asking it for YouTube would fail for the right
-     * reason and report a working core as dead, so the probe is a site that is
-     * reached by address on a filtered link.
-     */
-    private val NULLDPI_TARGETS = listOf(
-        "example.com" to "example.com"
-    )
-
     /** The sites this core is asked for; only Opera's own exit filters any. */
     private fun targetsFor(coreId: String?): List<Pair<String, String>> = when (coreId) {
         "opera" -> OPERA_TARGETS
-        "nulldpi" -> NULLDPI_TARGETS
         else -> TARGETS
     }
 
@@ -62,9 +51,7 @@ object Reachability {
 
     /**
      * How long one request may take. Cores whose proxy answers a CONNECT only
-     * after it has resolved the name itself need longer than this: the NullDPI
-     * core starts every session with an empty DoH cache, and its first CONNECT
-     * can spend more than fifteen seconds on that resolution alone.
+     * after it has resolved the name itself need longer than this.
      */
     private const val PER_REQUEST_MS = 6_000
     private const val HOP_CONNECT_MS = 2_000

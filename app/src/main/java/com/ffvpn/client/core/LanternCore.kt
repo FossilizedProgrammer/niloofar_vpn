@@ -18,9 +18,6 @@ class LanternCore : VpnCore {
     override val id = "lantern"
     override val proxyAddress get() = Prefs.socksAddress
 
-    /** The engine takes --upstream, so its config fetch and tunnel can be reshaped. */
-    override val supportsNullDpi = true
-
     @Volatile
     private var context: Context? = null
 
@@ -280,11 +277,11 @@ class LanternCore : VpnCore {
                 "--log-level", "info"
             )
         )
-        // With the setting on, the tunnel to Lantern's servers — and the config
-        // and account fetches around it — goes through the NullDPI core's
-        // local proxy, so the handshakes a filter sees are the reshaped ones.
-        NullDpiRunner.proxyAddress?.let { through ->
-            addAll(listOf("--upstream", NullDpiSpec.dialProxyUrl(through)))
+        // With the Aether relay picked, the tunnel to Lantern's servers — and
+        // the config and account fetches around it — goes through the relay's
+        // local proxy, so the handshakes a filter sees are ordinary CDN traffic.
+        AetherRunner.proxyAddress?.let { through ->
+            addAll(listOf("--upstream", "socks5://$through"))
             AppState.log("engine $id dialing through the dial-assist proxy at $through")
         }
     }

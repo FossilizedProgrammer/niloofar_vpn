@@ -45,14 +45,6 @@ interface VpnCore {
     val blockedOnUser: Boolean
         get() = false
 
-    /**
-     * True when the core can dial its own exit through the NullDPI core when
-     * the setting is on. A core without such a dialer is connected as usual
-     * and one log line says the setting does not apply to it.
-     */
-    val supportsNullDpi: Boolean
-        get() = false
-
     fun init(context: Context)
 
     /** Called by the VpnService so outbound sockets bypass the tun. */

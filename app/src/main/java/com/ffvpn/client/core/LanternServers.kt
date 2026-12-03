@@ -47,8 +47,8 @@ object LanternServers {
 
     /**
      * Runs `--list-servers --speed-test --json` once and returns the parsed
-     * list, engine latencies included. With the setting on the listing rides
-     * the NullDPI core like every other dial the engine makes.
+     * list, engine latencies included. With the Aether relay picked, the
+     * listing rides the relay like every other dial the engine makes.
      */
     fun fetch(
         binary: File,
@@ -62,9 +62,9 @@ object LanternServers {
             "--list-servers", "--speed-test", "--json",
             "--log-level", "warn"
         )
-        NullDpiRunner.proxyAddress?.let { through ->
-            args.addAll(listOf("--upstream", NullDpiSpec.dialProxyUrl(through)))
-            log("engine lantern listing through the nulldpi core at $through")
+        AetherRunner.proxyAddress?.let { through ->
+            args.addAll(listOf("--upstream", "socks5://$through"))
+            log("engine lantern listing through the Aether relay at $through")
         }
         val child = try {
             ProcessBuilder(args)

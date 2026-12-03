@@ -19,6 +19,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 object GithubUpdates {
     const val RELEASES_PAGE = "https://github.com/FossilizedProgrammer/niloofar_vpn/releases"
     private const val API = "https://api.github.com/repos/FossilizedProgrammer/niloofar_vpn/releases"
+    private const val DOWNLOAD_PREFIX =
+        "https://github.com/FossilizedProgrammer/niloofar_vpn/releases/download/"
     private val apkName = Regex("""NiloofarVPN-(\d+\.\d+\.\d+)-(armeabi-v7a|arm64-v8a|universal)\.apk""")
 
     private val autoChecked = AtomicBoolean(false)
@@ -26,6 +28,18 @@ object GithubUpdates {
 
     data class Release(val version: String, val tag: String) {
         val page: String get() = "$RELEASES_PAGE/tag/$tag"
+
+        /**
+         * The APK that matched this device, filled in by [candidates]. These
+         * sit outside the constructor so two releases are still equal on their
+         * version and tag alone, which is what the comparison reads.
+         */
+        var file: String = ""
+            internal set
+        var url: String = ""
+            internal set
+        var size: Long = 0L
+            internal set
     }
 
     /**
@@ -45,14 +59,20 @@ object GithubUpdates {
         AppState.update { it.copy(update = if (newer) release else null) }
     }
 
-    suspend fun check(): Release = withContext(Dispatchers.IO) {
-        // Only proxy mode needs the local front: a VPN already carries this request,
-        // and there the front is opened just for LAN sharing, so it is usually absent.
-        val proxy = if (AppState.state.connected && Prefs.mode == AppState.Mode.PROXY) {
+    /**
+     * Only proxy mode needs the local front: a VPN already carries the request,
+     * and there the front is opened just for LAN sharing, so it is usually
+     * absent. The APK download goes out the same way as the check.
+     */
+    internal fun proxy(): Proxy =
+        if (AppState.state.connected && Prefs.mode == AppState.Mode.PROXY) {
             Proxy(Proxy.Type.HTTP, InetSocketAddress(Prefs.LOOPBACK, Prefs.httpPort))
         } else {
             Proxy.NO_PROXY
         }
+
+    suspend fun check(): Release = withContext(Dispatchers.IO) {
+        val proxy = proxy()
         var newest: Release? = null
         for (page in 1..10) {
             ensureActive()
@@ -106,7 +126,13 @@ object GithubUpdates {
                     supportedAbis.any { it == "arm64-v8a" || it == "armeabi-v7a" })
                 if (!compatible || (tag != "latest" && tag.removePrefix("v") != version)) continue
                 compareVersions(version, version)
-                result += Release(version, tag)
+                val download = asset.optString("browser_download_url")
+                result += Release(version, tag).apply {
+                    file = asset.getString("name")
+                    // Only GitHub's own release download URL is ever followed.
+                    url = download.takeIf { it.startsWith(DOWNLOAD_PREFIX) }.orEmpty()
+                    size = asset.getLong("size")
+                }
             }
         }
         return result

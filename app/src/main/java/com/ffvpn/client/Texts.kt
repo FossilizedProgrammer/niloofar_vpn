@@ -130,7 +130,6 @@ object Texts {
     /** The engine behind each core, shown plainly in the picker. */
     fun coreName(id: String): String = when (id) {
         "aether" -> p("Aether", "اتر", "Эфир", "Aether")
-        "nulldpi" -> p("NullDPI", "NullDPI", "NullDPI", "NullDPI", "NullDPI")
         "psiphon" -> p("Psiphon", "سایفون", "Псифон", "Psiphon")
         "sunlion" -> p("Lion and Sun", "شیر و خورشید", "Лев и Солнце", "León y Sol")
         "sstp" -> p("SSTP", "اس‌اس‌تی‌پی", "SSTP", "SSTP")
@@ -660,128 +659,6 @@ object Texts {
             "Los motores marcan sus servidores tal cual.",
             "引擎按原样连接自己的服务器。"
         )
-    val dialerNullDpi: String
-        get() = p(
-            "NullDPI",
-            "NullDPI",
-            "NullDPI",
-            "NullDPI",
-            "NullDPI"
-        )
-    val nullDpiSwitchHint: String
-        get() = p(
-            "Off: servers are dialed as they are. On: every server dial goes through the local NullDPI proxy, which desyncs the opening handshake so a filter cannot match the protocol it carries.",
-            "خاموش: اتصال به سرورها به همان شکل عادی انجام می‌شود. روشن: هر اتصال به سرور از پروکسی محلی NullDPI می‌گذرد که دست‌دادن آغازین را ناهمگام می‌کند تا فیلتر نتواند پروتکل داخل آن را تشخیص دهد.",
-            "Выкл.: соединения с серверами идут как есть. Вкл.: каждое соединение идёт через локальный прокси NullDPI, который рассогласовывает первое рукопожатие, и фильтр не может определить протокол внутри него.",
-            "Apagado: las conexiones a los servidores van tal cual. Encendido: cada conexión pasa por el proxy local NullDPI, que desincroniza el handshake inicial para que el filtro no pueda reconocer el protocolo que lleva.",
-            "关闭：与服务器照常连接。开启：每个连接都经由本地 NullDPI 代理，它会打散初始握手，使过滤器无法匹配其中的协议。"
-        )
-
-
-    /**
-     * The line under the picker while NullDPI is itself the selected core: it is
-     * the one core whose reach is limited by design, and a user who picks it has
-     * to know what it cannot do before the sites that stay shut are blamed on it.
-     */
-    val nullDpiCoreNote: String
-        get() = p(
-            "Opens only sites whose address is not blocked: a filter that matches the domain name alone is bypassed, one that blocks the address itself is not.",
-            "فقط سایت‌هایی را باز می‌کند که آی‌پی‌شان بلاک نشده باشد: فیلتری که فقط دامنه را می‌گیرد دور زده می‌شود، ولی فیلتری که خود آی‌پی را بلاک کرده باشد نه.",
-            "Открывает только сайты, чей адрес не заблокирован: фильтр, который смотрит лишь на доменное имя, обходится, а блокировка по самому адресу — нет.",
-            "Solo abre sitios cuya dirección no está bloqueada: se evita el filtro que mira únicamente el nombre del dominio, no el que bloquea la dirección.",
-            "只能打开地址未被封锁的网站：只匹配域名的过滤会被绕过，封锁地址本身则不会。"
-        )
-
-    val nullDpiCoreFailed: String
-        get() = p(
-            "The NullDPI proxy did not start on this device.",
-            "پروکسی NullDPI روی این دستگاه بالا نیامد.",
-            "Прокси NullDPI не запустился на этом устройстве.",
-            "El proxy NullDPI no arrancó en este dispositivo.",
-            "NullDPI 代理未能在本设备上启动。"
-        )
-
-    val nullDpiStrategyTitle: String
-        get() = p(
-            "NullDPI strategy",
-            "استراتژی NullDPI",
-            "Стратегия NullDPI",
-            "Estrategia de NullDPI",
-            "NullDPI 策略"
-        )
-    val nullDpiStrategyHint: String
-        get() = p(
-            "How the core reshapes the opening handshake. The test tries each shape against sites this link filters by name and marks every one that gets through; you then pick one of the working shapes. Until then oob:+sni is used.",
-            "نحوهٔ تغییر دست‌دادن آغازین توسط هسته. تست هر شکل را روی سایت‌هایی امتحان می‌کند که این لینک با نام فیلترشان می‌کند و هر شکلی که رد شود را سبز می‌کند؛ بعد خودتان یکی از شکل‌های کارآمد را انتخاب می‌کنید. تا آن موقع oob:+sni استفاده می‌شود.",
-            "Как ядро изменяет первое рукопожатие. Тест пробует каждый вариант на сайтах, которые этот канал фильтрует по имени, и отмечает все прошедшие; затем вы выбираете один из рабочих вариантов. До этого используется oob:+sni.",
-            "Cómo el núcleo reconfigura el handshake inicial. La prueba ensaya cada variante con sitios que este enlace filtra por nombre y marca todas las que pasan; luego eliges una de las que funcionan. Hasta entonces se usa oob:+sni.",
-            "核心如何打散初始握手。测试会用每个策略访问此链路按名称过滤的网站，并标记所有能通过的策略；之后由你从可用的策略中选择一个。在此之前使用 oob:+sni。"
-        )
-
-    fun nullDpiStrategyDefault(label: String): String = p(
-        "$label (default)",
-        "$label (پیش‌فرض)",
-        "$label (по умолчанию)",
-        "$label (predeterminada)",
-        "$label（默认）"
-    )
-
-    val nullDpiStrategyTest: String
-        get() = p(
-            "Test my network",
-            "تست شبکهٔ من",
-            "Проверить мою сеть",
-            "Probar mi red",
-            "测试我的网络"
-        )
-
-    val nullDpiStrategyTesting: String
-        get() = p(
-            "Testing every strategy…",
-            "در حال تست همهٔ استراتژی‌ها…",
-            "Проверяются все стратегии…",
-            "Probando todas las variantes…",
-            "正在测试所有策略…"
-        )
-
-    /** Shown after a test that found more than one working shape. */
-    fun nullDpiStrategyGreen(labels: String): String = p(
-        "These strategies work on this network: $labels. Pick one — the app remembers the one you pick.",
-        "این استراتژی‌ها روی این شبکه کار می‌کنند: $labels. یکی را انتخاب کنید — برنامه همان را به خاطر می‌سپارد.",
-        "В этой сети работают: $labels. Выберите одну — приложение запомнит выбранную.",
-        "Funcionan en esta red: $labels. Elige una: la app recordará la que elijas.",
-        "在此网络可用：$labels。请选择其中一项——应用会记住你的选择。"
-    )
-
-    fun nullDpiStrategyScore(label: String, reached: Int, total: Int): String = p(
-        "$label — $reached/$total",
-        "$label — $reached/$total",
-        "$label — $reached/$total",
-        "$label — $reached/$total",
-        "$label — $reached/$total"
-    )
-
-    fun nullDpiStrategyNothing(label: String): String = p(
-        "No strategy opened the test sites; kept $label. The control site did not open either, so the network itself is unreachable — check the connection before blaming the core.",
-        "هیچ استراتژیی سایت‌های تست را باز نکرد؛ $label حفظ شد. سایت کنترل هم باز نشد، یعنی خود شبکه در دسترس نیست — پیش از متهم‌کردن هسته، اتصال اینترنت را بررسی کنید.",
-        "Ни одна стратегия не открыла тестовые сайты; оставлена $label. Контрольный сайт тоже не открылся — сеть недоступна; проверьте подключение, прежде чем винить ядро.",
-        "Ninguna variante abrió los sitios de prueba; se mantiene $label. El sitio de control tampoco abrió: la red no está disponible; revisa la conexión antes de culpar al núcleo.",
-        "没有任何策略能打开测试网站；保留 $label。对照站点也打不开：网络本身不可达；请先检查连接，再怀疑核心。"
-    )
-
-    /**
-     * The core works and the test sites do not: says plainly that the link
-     * blocks their addresses, which is not something another handshake shape
-     * can undo — otherwise the run reads as "every strategy failed".
-     */
-    fun nullDpiStrategyBlockedAddresses(label: String): String = p(
-        "The core works — example.com opened — but none of the test sites did: this link blocks their addresses, which no handshake shape can change. Kept $label.",
-        "هسته کار می‌کند — example.com باز شد — ولی هیچ‌کدام از سایت‌های تست باز نشد: این لینک آی‌پی‌شان را بلاک کرده و هیچ تغییری در دست‌دادن این را عوض نمی‌کند. $label حفظ شد.",
-        "Ядро работает — example.com открылся — но ни один тестовый сайт нет: этот канал блокирует их адреса, и форма рукопожатия этого не изменит. Оставлена $label.",
-        "El núcleo funciona —example.com abrió— pero ningún sitio de prueba: este enlace bloquea sus direcciones y ninguna variante del handshake lo cambia. Se mantiene $label.",
-        "核心可用——example.com 已打开——但测试网站一个都没打开：此链路封锁了它们的地址，任何握手形式都改变不了。保留 $label。"
-    )
-
     val killSwitch: String
         get() = p(
             "Kill switch",
@@ -1406,14 +1283,6 @@ object Texts {
                 )
             "aether" to "automatic scan" ->
                 p("Running the automatic scan…", "در حال اسکن اتوماتیک...", "Запускаем автоматический поиск…", "Ejecutando el escaneo automático…")
-            "nulldpi" to "starting" ->
-                p(
-                    "Starting the local NullDPI proxy",
-                    "در حال راه‌اندازی پروکسی محلی NullDPI",
-                    "Запускаем локальный прокси NullDPI",
-                    "Iniciando el proxy local NullDPI",
-                    "正在启动本地 NullDPI 代理"
-                )
             "sstp" to "connecting" ->
                 p(
                     "Scanning and checking the available servers…",
@@ -1611,37 +1480,5 @@ object Texts {
             "Эфир · не подключён",
             "Aether · desconectado",
             "Aether · 未连接"
-        )
-    val whatsNewTitle: String
-        get() = p(
-            "New: disguised dials and an Aether relay",
-            "تازه‌ها: اتصال پنهان‌شده و واسطهٔ اتر",
-            "Новое: замаскированные соединения и ретранслятор Aether",
-            "Nuevo: conexiones disfrazadas y relé Aether",
-            "新功能：伪装连接与 Aether 中继"
-        )
-    val whatsNewBody: String
-        get() = p(
-            "Two new switches live in Settings.\n\nNullDPI is on by default: every engine now dials its servers through a local core that disguises the first packet of each connection, so a filter cannot tell what the dial is. That alone revives engines whose servers were matched and cut before.\n\nThe Aether relay is off by default: when you turn it on, the Aether engine stops being a tunnel choice and becomes a relay all the other engines ride, sending their dials over Cloudflare's MASQUE edge — a path that looks like ordinary CDN traffic. The assistant takes one path at a time: pick NullDPI or the Aether relay, not both.\n\nA kill switch is there as well: with it on, a dropped tunnel never hands the device back to the bare network until the tunnel is back or you stop the connection.",
-            "دو کلید جدید در تنظیمات است.\n\nNullDPI به‌صورت پیش‌فرض روشن است: هر موتور حالا سرورهایش را از داخل یک پروکسی محلی باز می‌کند که بستهٔ آغازین هر اتصال را ناهمگام می‌کند، تا فیلتر نتواند بفهمد اتصال چیست. همین به‌تنهایی موتورهایی را دوباره زنده می‌کند که سرورهایشان قبلاً شناسایی و قطع می‌شد.\n\nواسطهٔ اتر به‌صورت پیش‌فرض خاموش است: وقتی روشنش کنید، موتور اتر دیگر یک گزینهٔ تونل نیست و به واسطه‌ای تبدیل می‌شود که همهٔ موتورهای دیگر از آن عبور می‌کنند و باز کردن‌ها از لبهٔ MASQUE کلادفلر می‌رود؛ مسیری که شبیه ترافیک عادی CDN است. دستیار هر بار یک مسیر را می‌پذیرد: NullDPI یا واسطهٔ اتر، نه هر دو.\n\nکلید قطع اضطراری هم هست: با روشن بودنش، اگر تونل بیفتد دستگاه تا بازگشت تونل یا قطع دستی، هرگز به شبکهٔ بی‌پوشش برنمی‌گردد.",
-            "В настройках два новых переключателя.\n\nNullDPI включён по умолчанию: каждый движок теперь набирает свои серверы через локальное ядро, которое маскирует первый пакет каждого соединения, чтобы фильтр не мог понять, что это за соединение. Одного этого достаточно, чтобы оживить движки, чьи серверы раньше распознавались и резались.\n\nРетранслятор Aether выключен по умолчанию: когда вы его включаете, движок Aether перестаёт быть выбором туннеля и становится ретранслятором, через который идут все остальные движки, отправляя их соединения через MASQUE-край Cloudflare — путь, похожий на обычный CDN-трафик. Помощник принимает один путь за раз: NullDPI или ретранслятор Aether, не оба.\n\nЕсть и kill switch: с ним упавший туннель никогда не возвращает устройство в открытую сеть, пока туннель не вернётся или вы не остановите соединение.",
-            "Hay dos interruptores nuevos en Ajustes.\n\nNullDPI está activado por defecto: cada motor ahora marca sus servidores a través de un núcleo local que disfraza el primer paquete de cada conexión, para que un filtro no pueda saber qué es. Eso por sí solo revive motores cuyos servidores antes se reconocían y se cortaban.\n\nEl relé Aether está desactivado por defecto: al activarlo, el motor Aether deja de ser una opción de túnel y se convierte en un relé por el que pasan todos los demás motores, enviando sus conexiones por el borde MASQUE de Cloudflare — una ruta que parece tráfico normal de CDN. El asistente toma una ruta a la vez: NullDPI o el relé Aether, no ambos.\n\nTambién hay un kill switch: activado, un túnel caído nunca devuelve el dispositivo a la red abierta hasta que el túnel vuelva o detengas la conexión.",
-            "设置中有两个新的开关。\n\nNullDPI 默认开启：每个引擎现在都通过一个本地核心连接其服务器，该核心会伪装每个连接的首个数据包，使过滤器无法识别这是什么连接。仅此一项就能让之前服务器被识别并切断的引擎恢复工作。\n\nAether 中继默认关闭：开启后，Aether 引擎不再是隧道选项，而成为所有其他引擎经过的中继，让它们的连接经由 Cloudflare 的 MASQUE 边缘出去——这条路径看起来就像普通 CDN 流量。助手一次只接受一条路径：NullDPI 或 Aether 中继，不能两者都用。\n\n此外还有 kill switch：开启后，隧道断开时设备绝不会回到无保护网络，直到隧道恢复或你手动断开。"
-        )
-    val whatsNewDontShow: String
-        get() = p(
-            "Don't show this again",
-            "دوباره نشان داده نشود",
-            "Больше не показывать",
-            "No mostrar de nuevo",
-            "不再显示"
-        )
-    val whatsNewGotIt: String
-        get() = p(
-            "Got it",
-            "متوجه شدم",
-            "Понятно",
-            "Entendido",
-            "知道了"
         )
 }

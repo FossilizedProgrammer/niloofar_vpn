@@ -17,9 +17,6 @@ class SstpCore : VpnCore {
     override val id = "sstp"
     override val proxyAddress get() = Prefs.socksAddress
 
-    /** The engine takes -proxy, so the SSTP server dial can be reshaped. */
-    override val supportsNullDpi = true
-
     @Volatile
     private var context: Context? = null
 
@@ -291,11 +288,12 @@ class SstpCore : VpnCore {
                 "-mtu", MTU.toString()
             )
         )
-        // With the setting on, the SSTP server itself is reached through the
-        // NullDPI core's local proxy, so its handshake is the reshaped one.
-        NullDpiRunner.proxyAddress?.let { through ->
+        // With the Aether relay picked, the SSTP server itself is reached
+        // through the relay's local proxy, so its handshake is ordinary CDN
+        // traffic.
+        AetherRunner.proxyAddress?.let { through ->
             add("-proxy")
-            add(NullDpiSpec.dialProxyUrl(through))
+            add("socks5://$through")
             AppState.log("engine $id dialing through the dial-assist proxy at $through")
         }
     }

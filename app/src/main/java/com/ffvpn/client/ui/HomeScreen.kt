@@ -1,10 +1,6 @@
 package com.ffvpn.client.ui
 
-import android.content.ActivityNotFoundException
-import android.content.Intent
-import android.net.Uri
 import android.os.SystemClock
-import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -48,14 +44,12 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Widgets
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableLongStateOf
@@ -95,6 +89,7 @@ import com.ffvpn.client.core.DialerMode
 import com.ffvpn.client.core.Prefs
 import com.ffvpn.client.core.ServerChoice
 import com.ffvpn.client.core.StatusText
+import com.ffvpn.client.core.UpdateDownloader
 import com.ffvpn.client.vpn.Store
 import kotlinx.coroutines.delay
 
@@ -110,50 +105,6 @@ fun HomeScreen(
 ) {
     val context = LocalContext.current
     val phase = phaseOf(state)
-
-    // The one-time introduction of the NullDPI and Aether relay options: it
-    // shows on the first launch after the update and never again once the
-    // person asks it to stop.
-    var whatsNewOpen by remember { mutableStateOf(!Prefs.whatsNewSeen) }
-    var whatsNewKeepHidden by remember { mutableStateOf(true) }
-    if (whatsNewOpen) {
-        AlertDialog(
-            onDismissRequest = {
-                whatsNewOpen = false
-                if (whatsNewKeepHidden) Prefs.whatsNewSeen = true
-            },
-            containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text(Texts.whatsNewTitle, fontWeight = FontWeight.SemiBold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        text = Texts.whatsNewBody,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { whatsNewKeepHidden = !whatsNewKeepHidden },
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Checkbox(checked = whatsNewKeepHidden, onCheckedChange = {
-                            whatsNewKeepHidden = it
-                        })
-                        Text(
-                            text = Texts.whatsNewDontShow,
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    whatsNewOpen = false
-                    if (whatsNewKeepHidden) Prefs.whatsNewSeen = true
-                }) { Text(Texts.whatsNewGotIt) }
-            }
-        )
-    }
 
     val accent = when (phase) {
         Phase.Off -> Lotus.idle
@@ -188,14 +139,6 @@ fun HomeScreen(
             TopBar(onOpenTools, onOpenSettings, onOpenDonate)
             Spacer(Modifier.height(14.dp))
             CorePicker(state, enabled = !state.running && !state.busy && !state.disconnecting)
-            // NullDPI is the one core whose reach is limited by design: with no
-            // exit of its own it opens only what this phone can already reach.
-            // The line under the picker says what that means before the sites
-            // that stay shut are blamed on the app.
-            if (state.coreId == "nulldpi") {
-                Spacer(Modifier.height(8.dp))
-                CoreNote(Texts.nullDpiCoreNote)
-            }
             // With the Aether relay picked as the upstream, its connection is
             // its own thing, up and down with the setting instead of with a
             // core — this is the little line that says where it stands.
@@ -229,40 +172,70 @@ fun HomeScreen(
     }
 }
 
-/** A quiet notice that a newer release exists; tapping it opens that release. */
+/**
+ * A quiet notice that a newer release exists; tapping it fetches the APK in
+ * place, with a progress bar, and then opens the system installer.
+ */
 @Composable
 private fun UpdateBadge(release: GithubUpdates.Release) {
     val context = LocalContext.current
+    val status = UpdateDownloader.status
+    val downloading = status as? UpdateDownloader.Status.Downloading
+    val failed = status is UpdateDownloader.Status.Failed
+    val accent = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
+    val fraction = downloading?.fraction
     Surface(
-        shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)),
+        shape = RoundedCornerShape(if (downloading == null) 50.dp else 18.dp),
+        color = accent.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
         modifier = Modifier
             .padding(bottom = 8.dp)
-            .clickable {
-                try {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.page)))
-                } catch (_: ActivityNotFoundException) {
-                    Toast.makeText(context, R.string.update_failed, Toast.LENGTH_LONG).show()
-                }
+            .clickable(enabled = downloading == null) {
+                UpdateDownloader.start(context, release)
             }
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Download,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.tertiary,
-                modifier = Modifier.size(14.dp)
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = stringResource(R.string.update_available, release.version),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.tertiary
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.Download,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = when {
+                        downloading != null -> stringResource(
+                            R.string.update_downloading,
+                            release.version,
+                            ((fraction ?: 0f) * 100).toInt()
+                        )
+                        failed -> stringResource(R.string.update_download_failed)
+                        else -> stringResource(R.string.update_available, release.version)
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = accent
+                )
+            }
+            if (downloading != null) {
+                if (fraction == null) {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(3.dp),
+                        color = accent,
+                        strokeCap = StrokeCap.Round
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier.fillMaxWidth().height(3.dp),
+                        color = accent,
+                        strokeCap = StrokeCap.Round
+                    )
+                }
+            }
         }
     }
 }
@@ -340,7 +313,7 @@ private fun BrandMark() {
 @Composable
 private fun CorePicker(state: AppState.State, enabled: Boolean) {
     // A core the picked assistant turns into a helper is not offered: Aether is
-    // the relay then, and NullDPI is what the other cores dial through.
+    // the relay then.
     val cores = CoreRegistry.choices(state.dialer)
     Row(
         modifier = Modifier
@@ -580,18 +553,6 @@ private fun StatusBlock(state: AppState.State, phase: Phase, accent: Color) {
             }
         }
     }
-}
-
-/** A quiet line under the picker, for a core that has to explain its reach. */
-@Composable
-private fun CoreNote(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-        textAlign = TextAlign.Center,
-        modifier = Modifier.padding(horizontal = 18.dp)
-    )
 }
 
 /** The Aether relay's state, as a small pill: a dot and where it stands. */

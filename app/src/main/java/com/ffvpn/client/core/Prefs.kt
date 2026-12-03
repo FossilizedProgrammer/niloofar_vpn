@@ -22,9 +22,6 @@ enum class DialerMode {
     /** Engines dial their own servers as they are. */
     NONE,
 
-    /** Engines dial through the local NullDPI core, which reshapes handshakes. */
-    NULLDPI,
-
     /** Engines dial through the Aether engine's local proxy (MASQUE edge). */
     AETHER
 }
@@ -42,14 +39,12 @@ object Prefs {
     private const val KEY_TOR_BRIDGES = "tor_bridges"
     private const val KEY_PSIPHON_CONDUIT = "psiphon_conduit"
     private const val KEY_DIALER = "dialer_mode"
+    private const val KEY_DIALER_FRESH = "dialer_mode_fresh"
     private const val KEY_KILL_SWITCH = "kill_switch"
-    private const val KEY_WHATS_NEW_SEEN = "whats_new_seen"
     private const val KEY_TOOLS_REPLACE = "tools_replace"
     private const val KEY_VPNGATE_FILTER = "vpngate_filter"
     private const val KEY_SOCKS_PORT = "socks_port"
     private const val KEY_HTTP_PORT = "http_port"
-    private const val KEY_NULLDPI_STRATEGY = "null_dpi_strategy"
-    private const val KEY_NULLDPI_WORKING = "null_dpi_working"
 
     const val LOOPBACK = "127.0.0.1"
     const val DEFAULT_SOCKS_PORT = 1080
@@ -57,14 +52,7 @@ object Prefs {
     const val MIN_PORT = 1024
     const val MAX_PORT = 65535
 
-    /**
-     * Local ports the NullDPI core may take, tried in order. None of them may
-     * collide with the engine's own SOCKS or HTTP ports, which are user-editable,
-     * so the list is filtered at read time.
-     */
-    val NULLDPI_PORT_CANDIDATES = listOf(10809, 10810, 10811)
-
-    /** Local ports the Aether relay may take; disjoint from the NullDPI ones. */
+    /** Local ports the Aether relay may take. */
     val AETHER_PORT_CANDIDATES = listOf(10812, 10813)
 
     @Volatile
@@ -155,35 +143,28 @@ object Prefs {
         }
 
     /**
-     * The one dial-assist path, NullDPI by default. The two booleans this
-     * replaces were briefly independent switches; they are read once here so
-     * an install that knew them lands on the path the user last picked.
+     * The one dial-assist path, off by default. The stored value is read
+     * once here so an install that knew the old independent relay switch
+     * lands on the path the user last picked.
      */
     var dialerMode: DialerMode
         get() {
+            // The build that downloads updates in place puts the assistant off
+            // once for every install, whatever was picked before. After that
+            // first run the picker has the last word again.
+            if (!prefs().getBoolean(KEY_DIALER_FRESH, false)) {
+                prefs().edit()
+                    .putBoolean(KEY_DIALER_FRESH, true)
+                    .putString(KEY_DIALER, DialerMode.NONE.name)
+                    .apply()
+                return DialerMode.NONE
+            }
             val stored = prefs().getString(KEY_DIALER, null)
-            if (stored != null) {
-                return runCatching { DialerMode.valueOf(stored) }.getOrDefault(DialerMode.NONE)
-            }
-            // Migration: the relay switch won over the default assist path,
-            // which is what a user who turned it on last asked for.
-            val legacy = if (prefs().getBoolean("aether_upstream", false)) {
-                DialerMode.AETHER
-            } else {
-                DialerMode.NULLDPI
-            }
-            prefs().edit().putString(KEY_DIALER, legacy.name).apply()
-            return legacy
+            return runCatching { DialerMode.valueOf(stored.orEmpty()) }
+                .getOrDefault(DialerMode.NONE)
         }
         set(value) {
             prefs().edit().putString(KEY_DIALER, value.name).apply()
-        }
-
-    /** The one-time screen that introduces the NullDPI and Aether relay options. */
-    var whatsNewSeen: Boolean
-        get() = prefs().getBoolean(KEY_WHATS_NEW_SEEN, false)
-        set(value) {
-            prefs().edit().putBoolean(KEY_WHATS_NEW_SEEN, value).apply()
         }
 
     /**
@@ -223,27 +204,6 @@ object Prefs {
         get() = prefs().getInt(KEY_HTTP_PORT, DEFAULT_HTTP_PORT)
         set(value) {
             prefs().edit().putInt(KEY_HTTP_PORT, value.coerceIn(MIN_PORT, MAX_PORT)).apply()
-        }
-
-    /**
-     * The handshake NullDPI reshapes. Empty means the built-in default,
-     * oob:+sni, which is what both roles of the core use until the user picks
-     * one of the strategies the last test found working.
-     */
-    var nullDpiStrategy: String
-        get() = prefs().getString(KEY_NULLDPI_STRATEGY, "").orEmpty()
-        set(value) {
-            prefs().edit().putString(KEY_NULLDPI_STRATEGY, value).apply()
-        }
-
-    /**
-     * Every strategy the last test found working, so they stay marked after
-     * the sheet is closed. The chosen one lives in [nullDpiStrategy].
-     */
-    var nullDpiWorking: Set<String>
-        get() = prefs().getStringSet(KEY_NULLDPI_WORKING, emptySet()).orEmpty().toSet()
-        set(value) {
-            prefs().edit().putStringSet(KEY_NULLDPI_WORKING, value).apply()
         }
 
     /** The server the user pinned for [coreId]; empty means Auto. */

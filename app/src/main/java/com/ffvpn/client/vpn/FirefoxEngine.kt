@@ -7,8 +7,7 @@ import com.ffvpn.client.R
 import com.ffvpn.client.core.CaBundle
 import com.ffvpn.client.core.EngineProc
 import com.ffvpn.client.core.Prefs
-import com.ffvpn.client.core.NullDpiRunner
-import com.ffvpn.client.core.NullDpiSpec
+import com.ffvpn.client.core.AetherRunner
 import java.io.File
 
 /**
@@ -101,11 +100,11 @@ class FirefoxEngine(private val context: Context) {
             "--socks", "127.0.0.1:$port"
         )
 
-        // With the setting on, the edge is reached through the NullDPI core's
-        // local proxy, so the handshake a filter sees is the reshaped one. The
-        // runner may have decided it cannot run; then this is the plain dial.
-        NullDpiRunner.proxyAddress?.let { through ->
-            args += listOf("--dial-proxy", NullDpiSpec.dialProxyUrl(through))
+        // With the Aether relay picked, the edge is reached through the relay's
+        // local proxy, so the handshake a filter sees is ordinary CDN traffic.
+        // The relay may not have answered yet; then this is the plain dial.
+        AetherRunner.proxyAddress?.let { through ->
+            args += listOf("--dial-proxy", "socks5://$through")
             Logs.add("vpn", "edge dialed through the dial-assist proxy at $through")
         }
 

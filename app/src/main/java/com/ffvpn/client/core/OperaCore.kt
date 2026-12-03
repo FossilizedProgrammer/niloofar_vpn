@@ -25,9 +25,6 @@ class OperaCore : VpnCore {
     override val id = "opera"
     override val proxyAddress get() = Prefs.socksAddress
 
-    /** The CLI takes -upstream with -upstream-tunnel, so the endpoint dials can be reshaped. */
-    override val supportsNullDpi = true
-
     /** The engine resolves on its own side; the bridge answers DNS from its mapped cache. */
     override val vpnDnsServers: List<String> = listOf(MAPPED_DNS)
 
@@ -112,13 +109,13 @@ class OperaCore : VpnCore {
             add(Prefs.socksAddress)
             add("-state")
             add(OperaServers.stateFile(workDir).absolutePath)
-            // With the setting on, the endpoint dial rides the NullDPI core's
+            // With the Aether relay picked, the endpoint dial rides the relay's
             // local proxy too (-upstream alone covers only the API bootstrap;
             // -upstream-tunnel is what sends the tunnel itself through it), so
-            // the handshakes a filter sees are the reshaped ones.
-            NullDpiRunner.proxyAddress?.let { through ->
+            // the handshakes a filter sees are ordinary CDN traffic.
+            AetherRunner.proxyAddress?.let { through ->
                 add("-upstream")
-                add(NullDpiSpec.dialProxyUrl(through))
+                add("socks5://$through")
                 add("-upstream-tunnel")
                 AppState.log("engine $id dialing through the dial-assist proxy at $through")
             }

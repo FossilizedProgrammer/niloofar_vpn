@@ -130,6 +130,8 @@
     <string name="update_checking">Проверка…</string>
     <string name="update_current">Версия новее %1$s не найдена. Сборки с одинаковым номером не сравниваются; смотрите страницу релизов.</string>
     <string name="update_available">Доступна версия %1$s.</string>
+    <string name="update_downloading">Загрузка версии %1$s — %2$d%%</string>
+    <string name="update_download_failed">Не удалось скачать обновление. Нажмите, чтобы попробовать снова.</string>
     <string name="update_get">Открыть страницу релиза</string>
     <string name="update_failed">GitHub недоступен. Попробуйте ещё раз; если сеть требует, включите туннель.</string>
 </resources>

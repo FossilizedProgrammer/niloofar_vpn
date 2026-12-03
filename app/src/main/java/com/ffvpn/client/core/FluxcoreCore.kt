@@ -24,9 +24,6 @@ class FluxcoreCore : VpnCore {
     override val id = "fluxcore"
     override val proxyAddress get() = Prefs.socksAddress
 
-    /** The engine takes --upstream, so the tunnel's own dials can be reshaped. */
-    override val supportsNullDpi = true
-
     /** The engine resolves on the gateway side; the bridge answers DNS from its mapped cache. */
     override val vpnDnsServers: List<String> = listOf(MAPPED_DNS)
 
@@ -102,10 +99,11 @@ class FluxcoreCore : VpnCore {
             // The picker's choice is a country or country:city selector; "auto"
             // clears any selector the engine kept from an earlier run.
             val country = ServerChoice.pinnedFluxcore() ?: "auto"
-            // With the setting on, every dial the engine makes — entry and exit
-            // hops alike — goes through the NullDPI core's local proxy, so the
-            // handshakes a filter sees are the reshaped ones. The upstream is a
-            // SOCKS5, which is the one kind that also carries the tunnel's UDP.
+            // With the Aether relay picked, every dial the engine makes —
+            // entry and exit hops alike — goes through the relay's local proxy,
+            // so the handshakes a filter sees are ordinary CDN traffic. The
+            // upstream is a SOCKS5, the one kind that also carries the
+            // tunnel's UDP.
             ProcessBuilder(
                 buildList {
                     addAll(
@@ -116,8 +114,8 @@ class FluxcoreCore : VpnCore {
                             "--country", country
                         )
                     )
-                    NullDpiRunner.proxyAddress?.let { through ->
-                        addAll(listOf("--upstream", NullDpiSpec.dialProxyUrl(through)))
+                    AetherRunner.proxyAddress?.let { through ->
+                        addAll(listOf("--upstream", "socks5://$through"))
                         AppState.log("engine $id dialing through the dial-assist proxy at $through")
                     }
                 }

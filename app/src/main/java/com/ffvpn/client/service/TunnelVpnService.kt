@@ -22,7 +22,6 @@ import com.ffvpn.client.core.DialerMode
 import com.ffvpn.client.core.EngineHandoff
 import com.ffvpn.client.core.Prefs
 import com.ffvpn.client.core.Reachability
-import com.ffvpn.client.core.NullDpiRunner
 import com.ffvpn.client.core.RetryLadder
 import com.ffvpn.client.core.StatusText
 import com.ffvpn.client.core.VpnCore
@@ -189,15 +188,10 @@ class TunnelVpnService : VpnService() {
                 }
             }
             if (stale(gen)) return@execute
-            // The dial-assist path, when one is picked, is up before the
-            // engine's first dial so every candidate is reached the chosen
-            // way. A core without a dialer just says the setting does not apply.
-            if (Prefs.dialerMode != DialerMode.NONE) {
-                if (selected.supportsNullDpi) {
-                    NullDpiRunner.ensureStarted(applicationContext)
-                } else {
-                    AppState.log("engine ${selected.id} has no dialer, connecting as usual")
-                }
+            // The Aether relay, when picked, is up before the engine's first
+            // dial so every candidate is reached through it.
+            if (Prefs.dialerMode == DialerMode.AETHER) {
+                AetherRunner.ensureStarted(applicationContext)
             }
             val result = try {
                 selected.connect()
@@ -436,19 +430,15 @@ class TunnelVpnService : VpnService() {
         // connect timeout, and its stop waits behind that start. The interface is
         // already closed above, so the session is let go now and the engine
         // finishes on its own worker instead of holding the ring on "disconnecting".
-        // The NullDPI core outlives every retry and goes down here, behind the
-        // engine, because the engine's last dial may still be running through it.
         // The Aether relay, when picked as the dial-assist path, outlives the
-        // session too: it is the setting, not this session, that owns it. A
+        // session: it is the setting, not this session, that owns it. A
         // no-session leftover stop runs off the main thread, like every stop.
         val keepAether = Prefs.dialerMode == DialerMode.AETHER
-        if (activeSession == null) workers.execute {
-            NullDpiRunner.stop()
-            if (!keepAether) AetherRunner.stop()
+        if (activeSession == null && !keepAether) workers.execute {
+            AetherRunner.stop()
         }
         activeSession?.stop()?.whenComplete { _, error ->
             if (error != null) AppState.log("engine stop incomplete: ${error.message}")
-            NullDpiRunner.stop()
             if (!keepAether) AetherRunner.stop()
         }
         onStopped()
@@ -600,7 +590,6 @@ class TunnelVpnService : VpnService() {
         core = null
         activeSession?.stop()?.whenComplete { _, error ->
             if (error != null) AppState.log("engine stop incomplete: ${error.message}")
-            NullDpiRunner.stop()
             // The kill-switch hold keeps the app alive with the relay wanted:
             // only the setting going away stops it here.
             if (Prefs.dialerMode != DialerMode.AETHER) AetherRunner.stop()
