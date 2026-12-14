@@ -11,8 +11,8 @@ android {
         applicationId = "com.ffvpn.client"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "1.8.0"
+        versionCode = 11
+        versionName = "1.9.0"
     }
 
     // A fixed key kept in the repo. Every build, local or CI, signs with the

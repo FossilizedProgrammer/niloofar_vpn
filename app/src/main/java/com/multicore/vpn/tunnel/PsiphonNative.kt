@@ -2,6 +2,7 @@ package com.multicore.vpn.tunnel
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.SystemClock
 import com.ffvpn.client.core.AppState
@@ -42,6 +43,19 @@ object PsiphonNative {
 
     @Volatile
     private var loaded = false
+
+    /**
+     * The [android.net.VpnService.protect] binding installed by the VPN
+     * service, or null in proxy mode where no TUN exists to bypass. The
+     * official client binds every engine socket through the VPN service;
+     * returning null here instead let engine sockets enter the TUN and loop.
+     */
+    @Volatile
+    private var socketProtector: ((Int) -> Boolean)? = null
+
+    fun setSocketProtector(protector: ((Int) -> Boolean)?) {
+        socketProtector = protector
+    }
 
     fun init(context: Context) {
         this.context = context.applicationContext
@@ -84,7 +98,9 @@ object PsiphonNative {
             return errorJson("bad config: ${it.message ?: it.javaClass.simpleName}")
         }
         json.put("ClientPlatform", clientPlatform)
-        if (!networkId.isNullOrBlank()) json.put("NetworkID", networkId)
+        val effectiveNetworkId = networkId?.takeIf { it.isNotBlank() }
+            ?: currentNetworkId(context)
+        if (effectiveNetworkId.isNotBlank()) json.put("NetworkID", effectiveNetworkId)
         json.put("DataRootDirectory", dataRoot)
         json.put("EstablishTunnelTimeoutSeconds", timeoutSeconds)
 
@@ -118,6 +134,23 @@ object PsiphonNative {
 
     /** For sequences that must not interleave with another call (stop + start). */
     inline fun <T> exclusive(block: () -> T): T = gate.call(block)
+
+    /**
+     * Tells the engine the underlying network changed, exactly as the
+     * official client's network monitor does. The engine re-evaluates its
+     * tunnels itself; no stop/start of our own is needed, and the local
+     * SOCKS port and the TUN bridge keep running through the change.
+     * Returns false when the engine is not loaded, so the caller can fall
+     * back to a full reconnect.
+     */
+    fun notifyNetworkChanged(): Boolean = gate.call {
+        if (!loaded) return@call false
+        runCatching { Psi.networkChanged() }
+            .onFailure {
+                AppState.log("engine psiphon networkChanged: ${it.message ?: it.javaClass.simpleName}")
+            }
+            .isSuccess
+    }
 
     fun stop() = gate.call {
         if (loaded) {
@@ -156,6 +189,13 @@ object PsiphonNative {
                     error.compareAndSet(null, "engine reported tunnel timeout")
                     connected.countDown()
                 }
+                "SocksProxyPortInUse" -> {
+                    // Fail fast instead of waiting out the whole timeout: the
+                    // configured local port is held by something else.
+                    error.compareAndSet(null, "local socks port in use")
+                    AppState.log("engine psiphon local socks port already in use")
+                    connected.countDown()
+                }
                 "Error" ->
                     AppState.log("engine psiphon error ${data?.optString("message")?.take(300).orEmpty()}")
             }
@@ -168,9 +208,10 @@ object PsiphonNative {
         private val networkId: String,
         private val onNotice: (JSONObject) -> Unit
     ) : PsiphonProvider {
-        override fun getNetworkID(): String = networkId.ifBlank { "UNKNOWN" }
+        override fun getNetworkID(): String = currentNetworkId(context)
 
-        override fun hasIPv6Route(): Long = 0L
+        override fun hasIPv6Route(): Long =
+            if (hasIPv6Route(context)) 1L else 0L
 
         override fun hasNetworkConnectivity(): Long = runCatching {
             val manager = context?.getSystemService(Context.CONNECTIVITY_SERVICE)
@@ -184,7 +225,15 @@ object PsiphonNative {
 
         override fun iPv6Synthesize(iPv4Addr: String): String = iPv4Addr
 
-        override fun bindToDevice(fileDescriptor: Long): String? = null
+        override fun bindToDevice(fileDescriptor: Long): String {
+            // No protector (proxy mode): there is no TUN to bypass, so an
+            // empty string is success, as the official tunnel shim returns.
+            val protector = socketProtector ?: return ""
+            val ok = runCatching { protector(fileDescriptor.toInt()) }
+                .getOrDefault(false)
+            if (!ok) throw Exception("bindToDevice: protect failed for fd $fileDescriptor")
+            return ""
+        }
 
         override fun getDNSServersAsString(): String = runCatching {
             val manager = context?.getSystemService(Context.CONNECTIVITY_SERVICE)
@@ -200,5 +249,58 @@ object PsiphonNative {
             val event = runCatching { JSONObject(noticeJSON) }.getOrNull() ?: return
             onNotice(event)
         }
+    }
+
+    /**
+     * The default network underneath our own TUN: the first non-VPN network
+     * with internet capability, falling back to the active network.
+     */
+    private fun underlyingNetwork(context: Context?): Network? {
+        val manager = context?.getSystemService(Context.CONNECTIVITY_SERVICE)
+            as? ConnectivityManager ?: return null
+        return runCatching {
+            manager.allNetworks.firstOrNull { network ->
+                val caps = manager.getNetworkCapabilities(network)
+                caps != null &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            } ?: manager.activeNetwork
+        }.getOrNull()
+    }
+
+    /**
+     * A stable name for the underlying network, from its transports. The
+     * engine compares this across calls, so a real change (Wi-Fi to mobile,
+     * a new access point of another kind) must produce a different value
+     * while the same network must keep producing the same one.
+     */
+    private fun currentNetworkId(context: Context?): String {
+        val network = underlyingNetwork(context) ?: return "UNKNOWN"
+        val manager = context?.getSystemService(Context.CONNECTIVITY_SERVICE)
+            as? ConnectivityManager ?: return "UNKNOWN"
+        val caps = runCatching { manager.getNetworkCapabilities(network) }.getOrNull()
+            ?: return "UNKNOWN"
+        val transports = mutableListOf<String>()
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) transports += "WIFI"
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) transports += "CELLULAR"
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) transports += "ETHERNET"
+        if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+            transports += "VALIDATED"
+        }
+        return transports.joinToString("-").ifBlank { "UNKNOWN" }
+    }
+
+    /** Whether the underlying network itself has an IPv6 address or route. */
+    private fun hasIPv6Route(context: Context?): Boolean {
+        val manager = context?.getSystemService(Context.CONNECTIVITY_SERVICE)
+            as? ConnectivityManager ?: return false
+        val network = underlyingNetwork(context) ?: return false
+        val props = runCatching { manager.getLinkProperties(network) }.getOrNull()
+            ?: return false
+        val hasAddress = props.linkAddresses.any {
+            it.address is java.net.Inet6Address && !it.address.isLoopbackAddress
+        }
+        val hasRoute = props.routes.any { it.destination.address is java.net.Inet6Address }
+        return hasAddress || hasRoute
     }
 }

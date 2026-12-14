@@ -19,13 +19,15 @@ import java.net.Socket
  *
  * Lifecycle follows the setting, not a session: [warmStart] is called the
  * moment the setting is picked and again at app open, and the relay then runs
- * the same two-stage scan the core does — the h2 profile first, whose TLS to
- * the edge looks like ordinary browser traffic and is the one that gets
- * through on most filtered links, then the automatic h3 profile. Each stage
- * has its own budget, and the pair keeps cycling while the setting holds:
- * the network changes under the relay, and a profile that found nothing an
- * hour ago can be the only one that works now. A served relay that loses its
- * gateway goes straight back onto the ladder.
+ * two hops from [AetherArgs] in turn — gool first (MASQUE over HTTP/2 carrying
+ * WireGuard out through a foreign NAT64, so the exit is not in Iran), then
+ * plain MASQUE over HTTP/2 with no exit-loc (the exit stays in Iran) when the
+ * foreign exit cannot be had. IPv4, a full scan, no SNI or MTU override. The
+ * hunt keeps cycling while the setting
+ * holds: the network changes under the relay, and a gateway that answered
+ * nothing an hour ago can be the only one that works now. A served relay
+ * that loses its gateway goes straight back onto the hunt, and readiness
+ * means a real request crossed the tunnel, not a listening port alone.
  *
  * It stays up across connects and disconnects, and only [stop] — the setting
  * turned off, or the app exiting — brings it down. A connect that arrives
@@ -37,12 +39,8 @@ object AetherRunner {
 
     private const val POLL_MS = 500L
 
-    /** The same stage budgets the core gives its own scans. */
-    private const val H2_STAGE_MS = 90_000L
-    private const val H3_STAGE_MS = 240_000L
-
-    /** Breathing room between full ladder cycles, so a dead network is not hammered. */
-    private const val CYCLE_PAUSE_MS = 5_000L
+    /** Breathing room between hunts, so a dead network is not hammered. */
+    private const val CYCLE_PAUSE_MS = AetherArgs.CYCLE_PAUSE_MS
 
     @Volatile
     private var child: Process? = null
@@ -146,8 +144,12 @@ object AetherRunner {
     private fun startLadder(gen: Long, binary: File, workDir: File) {
         Thread {
             val stages = listOf(
-                Stage("--h2", H2_STAGE_MS),
-                Stage("--h3", H3_STAGE_MS)
+                Stage("foreign exit (gool)", AetherArgs.STAGE_MS) { bind, dir ->
+                    AetherArgs.goolArgs(bind, dir)
+                },
+                Stage("Iran exit (masque)", AetherArgs.STAGE_MS) { bind, dir ->
+                    AetherArgs.masqueArgs(bind, dir)
+                }
             )
             while (gen == generation) {
                 for (stage in stages) {
@@ -170,7 +172,11 @@ object AetherRunner {
         }
     }
 
-    private class Stage(val profile: String, val budgetMs: Long)
+    private class Stage(
+        val profile: String,
+        val budgetMs: Long,
+        val argsFor: (String, File) -> List<String>
+    )
 
     /**
      * Runs one scan stage up to its budget and reports whether the SOCKS port
@@ -186,15 +192,8 @@ object AetherRunner {
         stage: Stage
     ): Boolean {
         val port = freePort() ?: return false
-        val identity = File(workDir, "identity.toml")
-        val args = listOf(
-            binary.absolutePath,
-            "--bind", "${Prefs.LOOPBACK}:$port",
-            "--config", identity.absolutePath,
-            "--log-level", "info",
-            "--scan", "balanced",
-            "--masque", stage.profile
-        )
+        val args = listOf(binary.absolutePath) +
+            stage.argsFor("${Prefs.LOOPBACK}:$port", workDir)
         val child = try {
             ProcessBuilder(args)
                 .directory(workDir)
@@ -228,7 +227,16 @@ object AetherRunner {
                 AppState.log("$TAG ${stage.profile} engine exited without a gateway")
                 return false
             }
-            if (greets(port)) {
+            // Listening is not ready: a request must cross the tunnel first,
+            // the rule Begzar's chain engine reports up by. The greeting is
+            // only the cheap gate in front of the real probe.
+            if (greets(port) && SocksProbe.tlsHandshake(
+                    port,
+                    AetherArgs.PROBE_HOST,
+                    AetherArgs.PROBE_PORT,
+                    PROBE_TIMEOUT_MS
+                ) != null
+            ) {
                 synchronized(this) {
                     if (gen != generation || this.child !== child) return false
                     address = "${Prefs.LOOPBACK}:$port"
@@ -308,7 +316,10 @@ object AetherRunner {
                 val reader = process.inputStream.bufferedReader()
                 while (true) {
                     val line = runCatching { reader.readLine() }.getOrNull() ?: break
-                    if (line.isNotBlank()) AppState.log("$TAG " + line.take(200))
+                    if (line.isNotBlank()) {
+                        AetherArgs.noteExitFromLine(line)
+                        AppState.log("$TAG " + line.take(200))
+                    }
                 }
             }
         }.apply { isDaemon = true; name = "aether-upstream-log"; start() }
@@ -331,4 +342,7 @@ object AetherRunner {
     }.getOrDefault(false)
 
     private const val HANDSHAKE_TIMEOUT_MS = 1_000
+
+    /** How long one readiness probe gets to cross the tunnel. */
+    private const val PROBE_TIMEOUT_MS = 12_000
 }

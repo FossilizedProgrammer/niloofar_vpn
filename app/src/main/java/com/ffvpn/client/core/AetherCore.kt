@@ -5,12 +5,18 @@ import android.os.SystemClock
 import com.ffvpn.client.Texts
 import com.multicore.vpn.tunnel.Tun2Socks
 import java.io.File
-import java.util.concurrent.TimeUnit
+import java.net.InetSocketAddress
+import java.net.Socket
 
 /**
- * Engine for open or lightly filtered networks. A bundled tunnel process scans
- * for a reachable route on its own and serves a local SOCKS5 proxy; TUN traffic
- * is handed to it by the userspace tunnel bridge.
+ * Engine for open or lightly filtered networks. A bundled Aether 2.5.0 process
+ * first runs gool (a WireGuard hop inside MASQUE over HTTP/2, IPv4 only, full
+ * scan, no SNI or MTU override) whose exit Cloudflare places abroad through a
+ * public NAT64 and never in Iran: Aether refuses any gool tunnel whose exit
+ * lands there. If the foreign exit cannot be had, the second stage is plain
+ * MASQUE over HTTP/2 with no exit-loc, which exits in Iran. It serves a local
+ * SOCKS5 proxy and only counts as ready once a real request has crossed the
+ * tunnel; TUN traffic is handed to it by the userspace tunnel bridge.
  */
 class AetherCore : VpnCore {
     override val id = "aether"
@@ -56,23 +62,22 @@ class AetherCore : VpnCore {
         stopping = false
         stopVpn()
 
-        emit(1002, "http2 scan", "")
-        val first = runStage(executable, http2Args(), HTTP2_STAGE_MS)
+        emit(1002, "gool scan (foreign exit)", "")
+        var result = runStage(executable, goolArgs(), AetherArgs.STAGE_MS)
         if (stopping) return null
-        if (first == null) {
+        if (result != null) {
+            AppState.log("engine $id gool stage: $result — falling back to plain MASQUE (Iran exit)")
+            emit(1002, "masque scan (Iran exit)", "")
+        }
+        if (result != null) {
+            result = runStage(executable, masqueArgs(), AetherArgs.STAGE_MS)
+            if (stopping) return null
+        }
+        if (result == null) {
             emit(1004, "ready", "")
             return null
         }
-        AppState.log("engine $id http2 stage: $first")
-
-        emit(1002, "automatic scan", "")
-        val second = runStage(executable, automaticArgs(), AUTO_STAGE_MS)
-        if (stopping) return null
-        if (second == null) {
-            emit(1004, "ready", "")
-            return null
-        }
-        AppState.log("engine $id automatic stage: $second")
+        AppState.log("engine $id masque stage: $result")
         return Texts.endpointNotFound
     }
 
@@ -135,12 +140,29 @@ class AetherCore : VpnCore {
         }
         process = child
         pumpLogs(child)
+        var lastProbeAt = 0L
         while (!stopping) {
             if (!child.isAlive) {
                 val code = runCatching { child.exitValue() }.getOrNull()
                 return "process exited ($code) ${lastLine.take(160)}".trim()
             }
-            if (serving) return null
+            // Ready only once a request has crossed the tunnel, as Begzar's
+            // chain engine reports it: the listening line (or an answering
+            // port) opens the gate, a TLS handshake through the SOCKS port
+            // decides. A blocked data plane keeps the hunt on its budget.
+            val now = SystemClock.elapsedRealtime()
+            if ((serving || portAccepts(Prefs.socksPort)) &&
+                now - lastProbeAt >= PROBE_RETRY_MS
+            ) {
+                lastProbeAt = now
+                val crossed = SocksProbe.tlsHandshake(
+                    Prefs.socksPort,
+                    AetherArgs.PROBE_HOST,
+                    AetherArgs.PROBE_PORT,
+                    PROBE_TIMEOUT_MS
+                )
+                if (crossed != null) return null
+            }
             if (SystemClock.elapsedRealtime() - startedAt >= timeoutMs) {
                 destroyProcess()
                 return "scan timed out after ${timeoutMs / 1000}s"
@@ -166,9 +188,10 @@ class AetherCore : VpnCore {
                     while (true) {
                         val line = runCatching { reader.readLine() }.getOrNull() ?: break
                         lastLine = line.trim()
-                        if (lastLine.contains(SERVING_MARKER, ignoreCase = true)) {
+                        if (lastLine.contains(AetherArgs.SERVING_MARKER, ignoreCase = true)) {
                             serving = true
                         }
+                        AetherArgs.noteExitFromLine(lastLine)
                         AppState.log("engine $id: $lastLine")
                     }
                 }
@@ -192,23 +215,19 @@ class AetherCore : VpnCore {
         listener?.invoke(code, message, data)
     }
 
-    private fun http2Args(): List<String> =
-        commonArgs() + listOf("--masque", "--h2")
+    /** TCP connect only: is something answering on the SOCKS port yet? */
+    private fun portAccepts(port: Int): Boolean = runCatching {
+        Socket().use { it.connect(InetSocketAddress(Prefs.LOOPBACK, port), HANDSHAKE_TIMEOUT_MS) }
+        true
+    }.getOrDefault(false)
 
-    /** Default carrier and scan, chosen automatically by the engine. */
-    private fun automaticArgs(): List<String> =
-        commonArgs() + listOf("--masque", "--h3")
+    /** Foreign exit first ([AetherArgs.goolArgs]), shared with the relay. */
+    private fun goolArgs(): List<String> =
+        AetherArgs.goolArgs(Prefs.socksAddress, workDir)
 
-    private fun commonArgs(): List<String> = buildList {
-        addAll(
-            listOf(
-                "--bind", Prefs.socksAddress,
-                "--config", File(workDir, IDENTITY_FILE).absolutePath,
-                "--log-level", "info",
-                "--scan", "balanced"
-            )
-        )
-    }
+    /** Local exit fallback ([AetherArgs.masqueArgs]), shared with the relay. */
+    private fun masqueArgs(): List<String> =
+        AetherArgs.masqueArgs(Prefs.socksAddress, workDir)
 
     private fun writeTunnelConfig(): File {
         val file = File(workDir, TUNNEL_FILE)
@@ -242,10 +261,9 @@ class AetherCore : VpnCore {
 
     private companion object {
         const val LOOPBACK = "127.0.0.1"
-        const val IDENTITY_FILE = "identity.toml"
         const val TUNNEL_FILE = "tunnel.yml"
-        const val SERVING_MARKER = "socks5 server listening"
-        const val HTTP2_STAGE_MS = 90_000L
-        const val AUTO_STAGE_MS = 240_000L
+        const val HANDSHAKE_TIMEOUT_MS = 500
+        const val PROBE_TIMEOUT_MS = 12_000
+        const val PROBE_RETRY_MS = 1_000L
     }
 }

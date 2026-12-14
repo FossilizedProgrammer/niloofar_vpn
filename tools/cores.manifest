@@ -1,7 +1,7 @@
 # sha256 of every prebuilt native library shipped in app/src/main/jniLibs.
 # Paths are relative to that directory; verify with ./tools/build-apks.sh --check.
 # Regenerate after replacing a core: ./tools/build-apks.sh --update-manifest
-91c984e44c0084592c82b3727076ce263248d293f3e7e2f20f01d1a98f2191dc  armeabi-v7a/libaether.so
+5848b79c6a691f088cd09989031ea5dce1108ab35f40ac6085d7ecbfe32530a6  armeabi-v7a/libaether.so
 bb3d5ddd8eacf7420853f6aab30c2627aa6e9ccf338f8008c5b9138d682bef39  armeabi-v7a/libc2tun.so
 63a0ec9b3434ee37e6d28a7114952e204b4a43c0bc41a3581cf0123741d718e9  armeabi-v7a/libffvpn.so
 2b9e20e437aa0718fcbf661bcfd32b1e2807ca4d3fa610cfde6a082f4d42a566  armeabi-v7a/libfluxcore.so
@@ -16,7 +16,7 @@ cec8d0b1317353d6c37e2c9ba8db2c41da0bf3b2b920a8653c8e78b464c4c956  armeabi-v7a/li
 1c8b6b3b638521233b71ef55ee5c751e4eaa08c088b00409ef8a34fd1aea0343  armeabi-v7a/libveepn.so
 15372419446f99fa2a7ff309c1c37b4cf8b95ec8261dc7013f7c15e44db9c5e5  armeabi-v7a/libgeph.so
 6fc56ac13c458dda180f281ce329ed35a0fb0b2cb2ba0f6ab4a06e51aae85213  armeabi-v7a/libopera.so
-1c36661a7b06d79f9b5caeaefc68a50d33d47bfe437ac082e699498a5b326c13  arm64-v8a/libaether.so
+116ba398d5fd83fd95732293a233ba5a5c25753620f1678ccbd096501cef72a1  arm64-v8a/libaether.so
 5ae5b5317b40be4b966d9156ccc5e8be31327f51cef8ae0fc33d645e2ec6fc9f  arm64-v8a/libc2tun.so
 4dba4a0fc95e2e5ced949e025fb9058b9e914990b12fbfb7764afa5f6cb0a7e6  arm64-v8a/libffvpn.so
 2a5f3c19134543b9980e1c0027f1adc17231d746cbb3a9e6c41935e8e38047f8  arm64-v8a/libfluxcore.so

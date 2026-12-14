@@ -69,7 +69,9 @@ class PsiphonCore : VpnCore {
         return libraryLoaded
     }
 
-    override fun setSocketProtector(protector: ((Int) -> Boolean)?) = Unit
+    override fun setSocketProtector(protector: ((Int) -> Boolean)?) {
+        PsiphonNative.setSocketProtector(protector)
+    }
 
     override fun setStatusListener(listener: ((Int, String, String) -> Unit)?) {
         this.listener = listener
@@ -204,6 +206,20 @@ class PsiphonCore : VpnCore {
     override fun onNetworkTransition() {
         if (!connected || stopping) return
         Thread({
+            // Ask the engine itself to re-evaluate, like the official client:
+            // the SOCKS port, the TUN and the bridge all stay up, and a real
+            // change is handled inside the engine. A full restart is only the
+            // fallback when the engine call is not accepted.
+            val announced = runCatching { PsiphonNative.notifyNetworkChanged() }
+                .onFailure { AppState.log("engine $id networkChanged: ${it.message}") }
+                .getOrDefault(false)
+            if (announced) {
+                AppState.log("engine $id network changed announced to the engine")
+                // The engine re-establishes on its own; the bridge keeps the
+                // same local SOCKS port, so nothing here needs a restart.
+                return@Thread
+            }
+            AppState.log("engine $id networkChanged not accepted, falling back to reconnect")
             PsiphonNative.exclusive {
                 if (!connected || stopping) return@exclusive
                 val mine = epoch.get()
@@ -257,48 +273,73 @@ class PsiphonCore : VpnCore {
         listener?.invoke(code, message, data)
     }
 
+    private fun deviceRegion(): String =
+        java.util.Locale.getDefault().country.orEmpty().uppercase()
+
     private fun clientPlatform(): String {
         val version = Build.VERSION.RELEASE.ifBlank { "unknown" }
         return "Android_${version}_${appContext.packageName}"
     }
 
+    /** The engine's TransferURL list encoding: URL is base64, the rest plain. */
+    private fun transferUrls(urls: List<Triple<String, Int, Boolean>>): JSONArray =
+        JSONArray().apply {
+            urls.forEach { (url, after, skipVerify) ->
+                put(
+                    JSONObject()
+                        .put("URL", android.util.Base64.encodeToString(
+                            url.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP))
+                        .put("OnlyAfterAttempts", after)
+                        .put("SkipVerify", skipVerify)
+                )
+            }
+        }
+
     private fun config(): JSONObject = JSONObject().apply {
         put("PropagationChannelId", PROPAGATION_CHANNEL_ID)
         put("SponsorId", SPONSOR_ID)
-        put("RemoteServerListUrl", SERVER_LIST_URL)
+        // The official client's bootstrap lists, in the engine's own TransferURL
+        // encoding: the S3 origin first, the Psiphon mirrors after failures.
+        put("RemoteServerListURLs", transferUrls(REMOTE_SERVER_LIST_URLS))
         put("RemoteServerListSignaturePublicKey", SERVER_LIST_PUBLIC_KEY)
+        put("ServerEntrySignaturePublicKey", SERVER_ENTRY_PUBLIC_KEY)
+        put("ExchangeObfuscationKey", EXCHANGE_OBFUSCATION_KEY)
+        put("ObfuscatedServerListRootURLs", transferUrls(OBFUSCATED_SERVER_LIST_ROOT_URLS))
+        put("ClientVersion", CLIENT_VERSION)
+        put("ClientAPILevel", Build.VERSION.SDK_INT)
         put("LocalSocksProxyPort", Prefs.socksPort)
-        put("DataRootDirectory", workDir.absolutePath)
+        // One stable engine identity per run, matching the official client,
+        // which names the device instead of leaving the engine to guess.
+        put("DeviceRegion", deviceRegion().ifBlank { "" })
         put("ConnectionWorkerPoolSize", 4)
         put("TunnelPoolSize", 1)
         put("EmitDiagnosticNotices", true)
+        put("EmitDiagnosticNetworkParameters", true)
+        put("EmitServerAlerts", true)
+        put("EmitBytesTransferred", true)
+        val dns = JSONArray()
+        ALTERNATE_DNS.forEach { dns.put(it) }
+        put("DNSResolverAlternateServers", dns)
         // With the Aether relay picked, every server dial is made through the
         // relay's local proxy, so the handshakes a filter sees are ordinary CDN
-        // traffic. The key is the JSON tag this bundled engine binary answers
-        // to; a field the engine does not know is ignored, and the dial is plain.
+        // traffic.
         AetherRunner.proxyAddress?.let { through ->
             put("UpstreamProxyURL", "socks5://$through")
             AppState.log("engine $id dialing through the dial-assist proxy at $through")
         }
-        // The same shape the reference client uses, which is what connects in
-        // seconds on these links: one tunnel, no whole-device flag, and a real
-        // establishment window instead of an open-ended one.
-        put("UseIndistinguishableTLS", true)
-        put("TunnelWholeDevice", false)
+        // No tactics round trip before the first dial: the engine goes straight
+        // to the embedded candidates, as the official client's first attempt
+        // does on these links.
+        put("DisableTactics", true)
         put("EstablishTunnelTimeoutSeconds", 120)
-        put("EmitBytesTransferred", true)
         if (Prefs.psiphonConduit) applyConduit() else applyDirect()
     }
 
     /**
-     * Direct: Psiphon's own servers. Tactics are skipped and establishment is
-     * aggressive exactly as in the reference client, instead of waiting on a
-     * tactics round trip that a filtered link may never complete.
+     * Direct: Psiphon's own servers. Tactics are skipped (see the base
+     * config) and no protocol is limited, so the engine picks its own order.
      */
-    private fun JSONObject.applyDirect() {
-        put("DisableTactics", true)
-        put("AggressiveEstablishment", true)
-    }
+    private fun JSONObject.applyDirect() = Unit
 
     /**
      * Conduit: the engine's WebRTC inproxy client, reaching the network through
@@ -308,22 +349,19 @@ class PsiphonCore : VpnCore {
      * setting would change nothing on a link that blocks them.
      */
     private fun JSONObject.applyConduit() {
-        put("ClientVersion", CONDUIT_CLIENT_VERSION)
-        // Same as the desktop client that works on these links: the inproxy
-        // client must name its region, or broker selection falls back to the
-        // generic pool that the filter already knows.
-        put("DeviceRegion", DEVICE_REGION)
+        put("DeviceRegion", DEVICE_REGION_FALLBACK)
         // Explicitly a JSON array: the engine's Config field is []string and
         // rejects anything it reads as a single string.
         val protocols = JSONArray()
         CONDUIT_PROTOCOLS.forEach { protocols.put(it) }
         put("LimitTunnelProtocols", protocols)
-        put("InproxyEnabled", true)
+        // The field names this engine binary actually carries: the inproxy
+        // client flag is InproxyEnableProxy, and InproxyAllowClient lets this
+        // device serve as a relay for others. AllowClient was already set;
+        // EnableProxy was missing, so the client never ran.
+        put("InproxyEnableProxy", true)
         put("InproxyAllowClient", true)
         put("DisableTactics", false)
-        put("AggressiveEstablishment", false)
-        put("UseIndistinguishableTLS", true)
-        put("ServerEntrySignaturePublicKey", SERVER_ENTRY_PUBLIC_KEY)
         AppState.log("engine $id conduit: inproxy client enabled, ${CONDUIT_PROTOCOLS.size} protocols")
     }
 
@@ -394,8 +432,27 @@ class PsiphonCore : VpnCore {
             "https://s3.amazonaws.com/psiphon/web/mjr4-p23r-puwl/server_list_compressed"
         const val SERVER_LIST_PUBLIC_KEY =
             "MIICIDANBgkqhkiG9w0BAQEFAAOCAg0AMIICCAKCAgEAt7Ls+/39r+T6zNW7GiVpJfzq/xvL9SBH5rIFnk0RXYEYavax3WS6HOD35eTAqn8AniOwiH+DOkvgSKF2caqk/y1dfq47Pdymtwzp9ikpB1C5OfAysXzBiwVJlCdajBKvBZDerV1cMvRzCKvKwRmvDmHgphQQ7WfXIGbRbmmk6opMBh3roE42KcotLFtqp0RRwLtcBRNtCdsrVsjiI1Lqz/lH+T61sGjSjQ3CHMuZYSQJZo/KrvzgQXpkaCTdbObxHqb6/+i1qaVOfEsvjoiyzTxJADvSytVtcTjijhPEV6XskJVHE1Zgl+7rATr/pDQkw6DPCNBS1+Y6fy7GstZALQXwEDN/qhQI9kWkHijT8ns+i1vGg00Mk/6J75arLhqcodWsdeG/M/moWgqQAnlZAGVtJI1OgeF5fsPpXu4kctOfuZlGjVZXQNW34aOzm8r8S0eVZitPlbhcPiR4gT/aSMz/wd8lZlzZYsje/Jr8u/YtlwjjreZrGRmG8KMOzukV3lLmMppXFMvl4bxv6YFEmIuTsOhbLTwFgh7KYNjodLj/LsqRVfwz31PgWQFTEPICV7GCvgVlPRxnofqKSjgTWI4mxDhBpVcATvaoBl1L/6WLbFvBsoAUBItWwctO2xalKxF5szhGm8lccoc5MZr8kfE0uxMgsxz4er68iCID+rsCAQM="
-        const val CONDUIT_CLIENT_VERSION = "45"
-        const val DEVICE_REGION = "IR"
+        const val CLIENT_VERSION = "45"
+        const val EXCHANGE_OBFUSCATION_KEY = "DpXzloJk1Hw6aSzmKKky0xcahsEHubch81Mi6K0XMlU="
+        const val DEVICE_REGION_FALLBACK = "IR"
+
+        /** The official client's remote server list: S3 origin, mirrors after failures. */
+        val REMOTE_SERVER_LIST_URLS = listOf(
+            Triple("https://s3.amazonaws.com/psiphon/web/iohq-waa4-q4dt/server_list_compressed", 0, false),
+            Triple("https://www.gpallthingsnumberweather.com/web/iohq-waa4-q4dt/server_list_compressed", 2, true),
+            Triple("https://www.storagejsstrategiesfabulous.com/web/iohq-waa4-q4dt/server_list_compressed", 2, true),
+            Triple("https://www.diamondberlingamerplanet.com/web/iohq-waa4-q4dt/server_list_compressed", 2, true)
+        )
+
+        /** The obfuscated server list, on the same four hosts. */
+        val OBFUSCATED_SERVER_LIST_ROOT_URLS = listOf(
+            Triple("https://s3.amazonaws.com/psiphon/web/iohq-waa4-q4dt/osl", 0, false),
+            Triple("https://www.gpallthingsnumberweather.com/web/iohq-waa4-q4dt/osl", 2, true),
+            Triple("https://www.storagejsstrategiesfabulous.com/web/iohq-waa4-q4dt/osl", 2, true),
+            Triple("https://www.diamondberlingamerplanet.com/web/iohq-waa4-q4dt/osl", 2, true)
+        )
+
+        val ALTERNATE_DNS = listOf("1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4")
 
         /** The inproxy transports, in the order the reference client lists them. */
         val CONDUIT_PROTOCOLS = listOf(
