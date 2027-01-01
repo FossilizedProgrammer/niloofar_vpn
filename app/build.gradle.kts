@@ -11,8 +11,8 @@ android {
         applicationId = "com.ffvpn.client"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "1.9.0"
+        versionCode = 14
+        versionName = "1.9.3"
     }
 
     // A fixed key kept in the repo. Every build, local or CI, signs with the
@@ -118,4 +118,9 @@ dependencies {
     testImplementation("org.json:json:20240303")
 
     debugImplementation("androidx.compose.ui:ui-tooling:1.6.6")
+}
+
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+    compilerOptions.freeCompilerArgs.add("-P")
+    compilerOptions.freeCompilerArgs.add("plugin:androidx.compose.compiler.plugins.kotlin:suppressKotlinVersionCompatibilityCheck=true")
 }

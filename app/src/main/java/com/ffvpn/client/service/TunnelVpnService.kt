@@ -270,12 +270,14 @@ class TunnelVpnService : VpnService() {
                 return@execute
             }
             if (!reach.ok) {
+                selected.onReachabilityFailed()
                 AppState.log("tunnel is up but carries nothing: ${reach.detail}")
                 closeTunnel()
                 fail(StatusText.NO_TRAFFIC, reach.detail, gen)
                 return@execute
             }
 
+            selected.onReachabilityPassed()
             val vpnError = try {
                 selected.startVpn(tunCore.fd)
             } catch (t: Throwable) {

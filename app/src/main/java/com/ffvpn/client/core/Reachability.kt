@@ -68,6 +68,16 @@ object Reachability {
     private const val SETTLE_MS = 3_000L
 
     /**
+     * Settled re-probes per site. One timeout after both sites already
+     * answered is a slow link, not a dead tunnel: tearing a working
+     * tunnel down for it only restarts the hunt on the same gateway.
+     * A site counts as dropped only after this many consecutive
+     * settled failures, with a pause between tries.
+     */
+    private const val SETTLED_TRIES = 3
+    private const val SETTLED_PAUSE_MS = 2_000L
+
+    /**
      * Blocking. [proxy] is the core's local SOCKS5 address; [cancelled] is polled
      * between requests so turning the tunnel off does not wait out the budget.
      */
@@ -118,7 +128,34 @@ object Reachability {
             return Outcome(false, "no answer from ${failed.joinToString(", ")}")
         }
         if (!pauseUnlessCancelled(cancelled, SETTLE_MS)) return Outcome(false, "cancelled")
-        val dropped = targets.filter { !probe(host, port, it.first, perRequestMs) }.map { it.second }
+        val dropped = targets.filter { (name, label) ->
+            var consecutive = 0
+            var answered = false
+            while (consecutive < SETTLED_TRIES && !answered) {
+                if (cancelled()) return Outcome(false, "cancelled")
+                if (probe(host, port, name, perRequestMs)) {
+                    if (consecutive > 0) {
+                        AppState.log(
+                            "reachability: $label answered on settled retry " +
+                                "${consecutive + 1}/$SETTLED_TRIES; keeping the tunnel"
+                        )
+                    }
+                    answered = true
+                } else {
+                    consecutive++
+                    if (consecutive < SETTLED_TRIES) {
+                        AppState.log(
+                            "reachability: $label settled probe failed " +
+                                "$consecutive/$SETTLED_TRIES; retrying before judging the tunnel"
+                        )
+                        if (!pauseUnlessCancelled(cancelled, SETTLED_PAUSE_MS)) {
+                            return Outcome(false, "cancelled")
+                        }
+                    }
+                }
+            }
+            !answered
+        }.map { it.second }
         if (dropped.isEmpty()) {
             return Outcome(true, "${targets.joinToString(" and ") { it.second }} answered")
         }

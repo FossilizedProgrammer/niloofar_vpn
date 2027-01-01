@@ -45,6 +45,12 @@ interface VpnCore {
     val blockedOnUser: Boolean
         get() = false
 
+    /** The through-tunnel reachability check passed on this attempt. */
+    fun onReachabilityPassed() = Unit
+
+    /** The through-tunnel reachability check failed on this attempt. */
+    fun onReachabilityFailed() = Unit
+
     fun init(context: Context)
 
     /** Called by the VpnService so outbound sockets bypass the tun. */

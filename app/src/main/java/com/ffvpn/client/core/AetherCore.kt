@@ -43,6 +43,15 @@ class AetherCore : VpnCore {
     @Volatile
     private var serving = false
 
+    @Volatile
+    private var gateway = ""
+
+    @Volatile
+    private var exitCountry = ""
+
+    /** Gateways the last scan found answering, in answer order. */
+    private val foundGateways = mutableListOf<String>()
+
     override fun init(context: Context) {
         this.context = context.applicationContext
         workDir.mkdirs()
@@ -59,18 +68,40 @@ class AetherCore : VpnCore {
         val executable = binary
         if (!executable.exists()) return Texts.engineMissing
         workDir.mkdirs()
+        AetherArgs.migrateLegacyIdentity(workDir)
         stopping = false
         stopVpn()
 
-        emit(1002, "gool scan (foreign exit)", "")
-        var result = runStage(executable, goolArgs(), AetherArgs.STAGE_MS)
-        if (stopping) return null
+        // After an Iran-exit tunnel failed the settled probe, the
+        // foreign exit goes first instead of retrying the same path.
+        val goolFirst = AetherArgs.preferGool(workDir)
+        var result: String?
+        if (goolFirst) {
+            AppState.log("engine $id previous Iran-exit tunnel failed; trying gool (foreign exit) first")
+            emit(1002, "gool scan (foreign exit)", "")
+            result = runStageTryingNext(executable, { peer -> goolArgs(peer) }, AetherArgs.STAGE_MS)
+            if (stopping) return null
+            if (result != null) {
+                AppState.log("engine $id gool stage: $result — falling back to default profile")
+                emit(1002, "masque scan (default profile)", "")
+                result = runStageTryingNext(executable, { peer -> defaultArgs(peer) }, AetherArgs.DEFAULT_STAGE_MS)
+                if (stopping) return null
+            }
+        } else {
+            emit(1002, "masque scan (default profile)", "")
+            result = runStageTryingNext(executable, { peer -> defaultArgs(peer) }, AetherArgs.DEFAULT_STAGE_MS)
+            if (stopping) return null
+            if (result != null) {
+                AppState.log("engine $id default stage: $result — falling back to gool (foreign exit)")
+                emit(1002, "gool scan (foreign exit)", "")
+                result = runStageTryingNext(executable, { peer -> goolArgs(peer) }, AetherArgs.STAGE_MS)
+                if (stopping) return null
+            }
+        }
         if (result != null) {
             AppState.log("engine $id gool stage: $result — falling back to plain MASQUE (Iran exit)")
             emit(1002, "masque scan (Iran exit)", "")
-        }
-        if (result != null) {
-            result = runStage(executable, masqueArgs(), AetherArgs.STAGE_MS)
+            result = runStageTryingNext(executable, { peer -> masqueArgs(peer) }, AetherArgs.STAGE_MS)
             if (stopping) return null
         }
         if (result == null) {
@@ -85,6 +116,27 @@ class AetherCore : VpnCore {
         stopping = true
         stopVpn()
         destroyProcess()
+    }
+
+    override fun onReachabilityPassed() {
+        // Only a tunnel that passed the full settled check earns back
+        // the cached-gateway fast path and the default stage order.
+        AetherArgs.clearProbeFailedGateway(workDir)
+        AetherArgs.setPreferGool(workDir, false)
+    }
+
+    override fun onReachabilityFailed() {
+        // Exclude this gateway and forget the cached last connection,
+        // so the next attempt cannot reuse the gateway that just
+        // failed the settled probe.
+        AppState.log(
+            "engine $id excluding gateway $gateway after failed reachability " +
+                "(exit country ${exitCountry.ifBlank { "unknown" }}); cached gateway cleared"
+        )
+        AetherArgs.markProbeFailedGateway(workDir, gateway)
+        if (exitCountry.equals("IR", ignoreCase = true)) {
+            AetherArgs.setPreferGool(workDir, true)
+        }
     }
 
     override fun startVpn(fd: Int): String? {
@@ -125,15 +177,68 @@ class AetherCore : VpnCore {
     override fun isVpnRunning(): Boolean =
         vpnStarted && runCatching { Tun2Socks.TProxyIsRunning() }.getOrDefault(false)
 
-    private fun runStage(executable: File, args: List<String>, timeoutMs: Long): String? {
+    /**
+     * One stage, but an excluded or probe-failed gateway does not end it:
+     * the next gateway the same scan already found answering is forced
+     * with --peer on the retry, so exclusion is applied before selection
+     * and the stage only gives up when no found gateway is left. Jumping
+     * straight to the next stage threw away working gateways the scan
+     * had just found.
+     */
+    private fun runStageTryingNext(
+        executable: File,
+        argsFor: (String?) -> List<String>,
+        timeoutMs: Long
+    ): String? {
+        var peer: String? = null
+        var rescanned = false
+        val tried = mutableSetOf<String>()
+        while (true) {
+            val result = runStage(executable, argsFor(peer), timeoutMs, resetFound = peer == null)
+            if (result == null || stopping) return result
+            val retryable = result.startsWith("excluded gateway") ||
+                result.startsWith("probe failed on gateway")
+            if (!retryable) return result
+            peer?.let { tried += it }
+            val next = synchronized(foundGateways) { foundGateways.toList() }
+                .firstOrNull { it !in tried && !AetherArgs.isProbeFailedGateway(workDir, it) }
+            if (next == null) {
+                // A cached gateway failed before any scan ran, so there
+                // is no found list yet: rescan this stage once (the
+                // exclusion is already saved, so selection skips it via
+                // the next-found retry) instead of jumping stages.
+                if (!rescanned && peer == null) {
+                    rescanned = true
+                    AppState.log("engine $id rescanning the same stage for the next gateway")
+                    continue
+                }
+                return result
+            }
+            AppState.log(
+                "engine $id trying next found gateway $next in the same stage " +
+                    "(excluded gateways skipped before selection)"
+            )
+            peer = next
+        }
+    }
+
+    private fun runStage(
+        executable: File,
+        args: List<String>,
+        timeoutMs: Long,
+        resetFound: Boolean = true
+    ): String? {
         destroyProcess()
         serving = false
+        gateway = ""
+        exitCountry = ""
+        if (resetFound) synchronized(foundGateways) { foundGateways.clear() }
         val startedAt = SystemClock.elapsedRealtime()
         val child = try {
             ProcessBuilder(listOf(executable.absolutePath) + args)
                 .directory(workDir)
                 .redirectErrorStream(true)
-                .also { CaBundle.applyTo(it) }
+                .also { AetherArgs.applyCleanEnv(it, appContext.cacheDir) }
                 .start()
         } catch (t: Throwable) {
             return t.message ?: t.javaClass.simpleName
@@ -141,27 +246,56 @@ class AetherCore : VpnCore {
         process = child
         pumpLogs(child)
         var lastProbeAt = 0L
+        var probeFailures = 0
         while (!stopping) {
             if (!child.isAlive) {
                 val code = runCatching { child.exitValue() }.getOrNull()
                 return "process exited ($code) ${lastLine.take(160)}".trim()
             }
-            // Ready only once a request has crossed the tunnel, as Begzar's
-            // chain engine reports it: the listening line (or an answering
-            // port) opens the gate, a TLS handshake through the SOCKS port
-            // decides. A blocked data plane keeps the hunt on its budget.
+            // A gateway excluded by an earlier settled-probe failure
+            // must not be reused, cached or freshly scanned: abandon
+            // this stage so the next one (foreign exit) gets its turn.
+            if (AetherArgs.isProbeFailedGateway(workDir, gateway)) {
+                AppState.log("engine $id gateway $gateway is excluded; skipping to next stage")
+                destroyProcess()
+                return "excluded gateway $gateway"
+            }
+            // Ready when the SOCKS5 greeting answers and a request
+            // crosses: the core only opens its proxy once the tunnel
+            // is validated end to end.
             val now = SystemClock.elapsedRealtime()
-            if ((serving || portAccepts(Prefs.socksPort)) &&
-                now - lastProbeAt >= PROBE_RETRY_MS
-            ) {
+            if (now - lastProbeAt >= PROBE_RETRY_MS) {
                 lastProbeAt = now
-                val crossed = SocksProbe.tlsHandshake(
-                    Prefs.socksPort,
-                    AetherArgs.PROBE_HOST,
-                    AetherArgs.PROBE_PORT,
-                    PROBE_TIMEOUT_MS
-                )
-                if (crossed != null) return null
+                if (socksGreets(Prefs.socksPort)) {
+                    // Greeting alone is not enough on this network: the
+                    // tunnel can validate yet carry no usable traffic
+                    // (probe SSL timeout). Fail fast — two short probes,
+                    // then the next stage — instead of burning the whole
+                    // stage budget on a dead gateway.
+                    // An Iran exit that cannot carry the probe is not
+                    // going to start: one short probe, then the next
+                    // found gateway, instead of two long timeouts.
+                    val iranExit = exitCountry.equals("IR", ignoreCase = true)
+                    val crossed = SocksProbe.tlsHandshake(
+                        Prefs.socksPort, AetherArgs.PROBE_HOST,
+                        AetherArgs.PROBE_PORT,
+                        if (iranExit) IR_PROBE_TIMEOUT_MS else PROBE_TIMEOUT_MS
+                    )
+                    if (crossed != null) {
+                        // Not cleared here: the settled reachability
+                        // check still has to pass (onReachabilityPassed).
+                        return null
+                    }
+                    probeFailures++
+                    AppState.log(
+                        "engine $id probe failed ($probeFailures/$PROBE_MAX_FAILURES) gateway=$gateway"
+                    )
+                    if (probeFailures >= if (iranExit) 1 else PROBE_MAX_FAILURES) {
+                        AetherArgs.markProbeFailedGateway(workDir, gateway)
+                        destroyProcess()
+                        return "probe failed on gateway $gateway; trying next stage"
+                    }
+                }
             }
             if (SystemClock.elapsedRealtime() - startedAt >= timeoutMs) {
                 destroyProcess()
@@ -191,7 +325,13 @@ class AetherCore : VpnCore {
                         if (lastLine.contains(AetherArgs.SERVING_MARKER, ignoreCase = true)) {
                             serving = true
                         }
-                        AetherArgs.noteExitFromLine(lastLine)
+                        AetherArgs.gatewayFromLine(lastLine)?.let { gateway = it }
+                        AetherArgs.candidateFromLine(lastLine)?.let { candidate ->
+                            synchronized(foundGateways) {
+                                if (candidate !in foundGateways) foundGateways += candidate
+                            }
+                        }
+                        AetherArgs.noteExitFromLine(lastLine)?.let { exitCountry = it }
                         AppState.log("engine $id: $lastLine")
                     }
                 }
@@ -215,19 +355,33 @@ class AetherCore : VpnCore {
         listener?.invoke(code, message, data)
     }
 
-    /** TCP connect only: is something answering on the SOCKS port yet? */
-    private fun portAccepts(port: Int): Boolean = runCatching {
-        Socket().use { it.connect(InetSocketAddress(Prefs.LOOPBACK, port), HANDSHAKE_TIMEOUT_MS) }
-        true
+    /** SOCKS5 greeting readiness check. */
+    private fun socksGreets(port: Int): Boolean = runCatching {
+        Socket().use { socket ->
+            socket.connect(InetSocketAddress(Prefs.LOOPBACK, port), HANDSHAKE_TIMEOUT_MS)
+            socket.soTimeout = HANDSHAKE_TIMEOUT_MS
+            socket.getOutputStream().write(byteArrayOf(5, 1, 0))
+            socket.getOutputStream().flush()
+            val reply = ByteArray(2); var read = 0
+            while (read < 2) {
+                val n = socket.getInputStream().read(reply, read, 2 - read)
+                if (n < 0) break; read += n
+            }
+            read == 2 && reply[0] == 5.toByte() && reply[1] == 0.toByte()
+        }
     }.getOrDefault(false)
 
-    /** Foreign exit first ([AetherArgs.goolArgs]), shared with the relay. */
-    private fun goolArgs(): List<String> =
-        AetherArgs.goolArgs(Prefs.socksAddress, workDir)
+    /** Default profile first ([AetherArgs.defaultArgs]), shared with the relay. */
+    private fun defaultArgs(peer: String? = null): List<String> =
+        AetherArgs.defaultArgs(Prefs.socksAddress, workDir, peer)
+
+    /** Foreign exit fallback ([AetherArgs.goolArgs]), shared with the relay. */
+    private fun goolArgs(peer: String? = null): List<String> =
+        AetherArgs.goolArgs(Prefs.socksAddress, workDir, peer)
 
     /** Local exit fallback ([AetherArgs.masqueArgs]), shared with the relay. */
-    private fun masqueArgs(): List<String> =
-        AetherArgs.masqueArgs(Prefs.socksAddress, workDir)
+    private fun masqueArgs(peer: String? = null): List<String> =
+        AetherArgs.masqueArgs(Prefs.socksAddress, workDir, peer)
 
     private fun writeTunnelConfig(): File {
         val file = File(workDir, TUNNEL_FILE)
@@ -263,7 +417,9 @@ class AetherCore : VpnCore {
         const val LOOPBACK = "127.0.0.1"
         const val TUNNEL_FILE = "tunnel.yml"
         const val HANDSHAKE_TIMEOUT_MS = 500
-        const val PROBE_TIMEOUT_MS = 12_000
+        const val PROBE_TIMEOUT_MS = 6_000
+        const val IR_PROBE_TIMEOUT_MS = 3_000
+        const val PROBE_MAX_FAILURES = 2
         const val PROBE_RETRY_MS = 1_000L
     }
 }

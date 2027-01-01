@@ -218,11 +218,13 @@ class ProxyService : Service() {
             main.post {
                 if (stopping || stale(gen) || AppState.state.disconnecting) return@post
                 if (!reach.ok) {
+                    selected.onReachabilityFailed()
                     AppState.log("proxy is up but carries nothing: ${reach.detail}")
                     verified.set(false)
                     fail(reach.detail, gen, StatusText.NO_TRAFFIC)
                     return@post
                 }
+                selected.onReachabilityPassed()
                 AppState.update { current ->
                     AppState.stamped(
                         current.copy(

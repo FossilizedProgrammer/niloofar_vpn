@@ -109,7 +109,8 @@ object AetherRunner {
             return null
         }
         val workDir = File(context.applicationContext.filesDir, "aether").apply { mkdirs() }
-        startLadder(generation, binary, workDir)
+        AetherArgs.migrateLegacyIdentity(workDir)
+        startLadder(generation, binary, workDir, context.applicationContext.cacheDir)
         AppState.log("$TAG hunting for a gateway in the background; connects go direct until it answers")
         return null
     }
@@ -141,9 +142,12 @@ object AetherRunner {
      * sends the ladder straight back to the top, because the profile that
      * worked is the likeliest one to work again.
      */
-    private fun startLadder(gen: Long, binary: File, workDir: File) {
+    private fun startLadder(gen: Long, binary: File, workDir: File, cacheDir: File) {
         Thread {
             val stages = listOf(
+                Stage("default profile (masque h3)", AetherArgs.DEFAULT_STAGE_MS) { bind, dir ->
+                    AetherArgs.defaultArgs(bind, dir)
+                },
                 Stage("foreign exit (gool)", AetherArgs.STAGE_MS) { bind, dir ->
                     AetherArgs.goolArgs(bind, dir)
                 },
@@ -154,7 +158,7 @@ object AetherRunner {
             while (gen == generation) {
                 for (stage in stages) {
                     if (gen != generation) return@Thread
-                    if (runStage(gen, binary, workDir, stage)) break
+                    if (runStage(gen, binary, workDir, cacheDir, stage)) break
                 }
                 if (gen == generation) {
                     try {
@@ -189,6 +193,7 @@ object AetherRunner {
         gen: Long,
         binary: File,
         workDir: File,
+        cacheDir: File,
         stage: Stage
     ): Boolean {
         val port = freePort() ?: return false
@@ -198,7 +203,7 @@ object AetherRunner {
             ProcessBuilder(args)
                 .directory(workDir)
                 .redirectErrorStream(true)
-                .also { CaBundle.applyTo(it) }
+                .also { AetherArgs.applyCleanEnv(it, cacheDir) }
                 .start()
         } catch (t: Throwable) {
             AppState.log("$TAG " + "start failed: ${t.message ?: t.javaClass.simpleName}")
@@ -220,6 +225,7 @@ object AetherRunner {
         )
 
         val startedAt = System.currentTimeMillis()
+        var probeFailures = 0
         while (gen == generation) {
             if (!child.isAlive) {
                 clearChild(child)
@@ -227,16 +233,13 @@ object AetherRunner {
                 AppState.log("$TAG ${stage.profile} engine exited without a gateway")
                 return false
             }
-            // Listening is not ready: a request must cross the tunnel first,
-            // the rule Begzar's chain engine reports up by. The greeting is
-            // only the cheap gate in front of the real probe.
+            // Listening is not ready: a request must cross the tunnel first;
+            // the greeting is only the cheap gate in front of the real probe.
             if (greets(port) && SocksProbe.tlsHandshake(
-                    port,
-                    AetherArgs.PROBE_HOST,
-                    AetherArgs.PROBE_PORT,
-                    PROBE_TIMEOUT_MS
+                    port, AetherArgs.PROBE_HOST, AetherArgs.PROBE_PORT, PROBE_TIMEOUT_MS
                 ) != null
             ) {
+                AetherArgs.clearProbeFailedGateway(workDir)
                 synchronized(this) {
                     if (gen != generation || this.child !== child) return false
                     address = "${Prefs.LOOPBACK}:$port"
@@ -245,6 +248,14 @@ object AetherRunner {
                 }
                 awaitDrop(gen, child)
                 return true
+            }
+            if (greets(port)) {
+                probeFailures++
+                if (probeFailures >= 2) {
+                    AetherArgs.markProbeFailedGateway(workDir, stage.profile)
+                    AppState.log("$TAG probe failed twice; next stage, cached gateway forgotten")
+                    break
+                }
             }
             if (System.currentTimeMillis() - startedAt >= stage.budgetMs) break
             try {
@@ -344,5 +355,5 @@ object AetherRunner {
     private const val HANDSHAKE_TIMEOUT_MS = 1_000
 
     /** How long one readiness probe gets to cross the tunnel. */
-    private const val PROBE_TIMEOUT_MS = 12_000
+    private const val PROBE_TIMEOUT_MS = 6_000
 }
